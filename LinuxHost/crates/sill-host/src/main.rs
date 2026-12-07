@@ -220,8 +220,8 @@ fn main() -> Result<()> {
                         let shell = shell::Shell::connect().await?;
                         let w = shell.windows().await?.into_iter().find(|w| w.id == key).context("no such window")?;
                         let offset = (w.frame.x - w.buffer.x, w.frame.y - w.buffer.y);
-                        let crop = sill_host::screen::window_crop(offset, (w.frame.width, w.frame.height), w.scale);
-                        sill_host::screen::Target::Window { key, crop: Some(crop), scale: w.scale }
+                        let frame = sill_host::capture::Frame { offset, size: (w.frame.width, w.frame.height) };
+                        sill_host::screen::Target::Window { key, frame: Some(frame), scale: w.scale }
                     }
                     (None, None) => sill_host::screen::Target::Monitor(String::new()),
                 };

@@ -527,3 +527,20 @@ extension never ran, and without it the host's desktop had no apps either.
   builds it and its encoder unwraps it; the host sent the bare config. It now sends the descriptor
   (`sound::magic_cookie`), and if no device has played any sound 8 s after it starts, it starts
   again once with the bare config (`Cookie::Bare`); the log says which one a device played.
+
+### 2026-12-07 — Fourth iPhone test: windows "zoomed in"
+
+- Window switching, opening apps from the phone and sound all work.
+- **A streamed window showed only its top left two thirds**, enlarged. On a monitor at a
+  fractional scale (the laptop's 2560×1600 at 133 %, 1920×1200 logical), Mutter draws a window
+  into its picture at the scale rounded up (2), in a picture of the monitor's logical size at that
+  scale (3840×2400), and the host cut the frame out at 133 %. It now reads the picture's logical
+  width from the stream's `size` parameter, finds the frame at the picture's own scale
+  (`capture::place`, once PipeWire settles the size), and scales it to the monitor's (Standard:
+  to 1). Firefox maximised now arrives whole at 2496×1558.
+- **Clicks in a window**: Mutter takes a window stream's pointer positions in logical pixels from
+  the buffer's top left, not in the picture's pixels (a monitor stream's are in its pixels), so
+  at 133 % a click landed at twice its distance from the corner. A window's input is now mapped
+  over its frame in logical pixels.
+- Test: `a_window_streams_whole_at_a_fractional_scale` sets the headless monitor to 133 % and
+  checks the stream's size (960×600 at 133 % is 1280×800) and two clicks.

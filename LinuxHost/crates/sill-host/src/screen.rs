@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::sync::mpsc;
 
-use crate::capture::{self, CaptureEvent, Crop, Encoder, Pipeline};
+use crate::capture::{self, CaptureEvent, Crop, Encoder, Frame, Pipeline};
 use crate::input::InputSink;
 use crate::mutter;
 use crate::quality::{self, Wanted};
@@ -37,12 +37,13 @@ pub enum Target {
     Window {
         /// Mutter's window ID.
         key: u64,
-        /// The window's frame within Mutter's picture ([`window_crop`]); `None` sends all of it.
+        /// The window's frame within Mutter's picture; `None` sends all of it.
         ///
         /// Mutter streams a window as a picture of its monitor's size with the window's buffer,
-        /// shadows included, at the top left, and takes pointer positions in that picture.
-        crop: Option<Crop>,
-        /// Stream pixels per logical pixel (the window's monitor's scale).
+        /// shadows included, at the top left, at a whole scale ([`capture::place`]), and takes
+        /// pointer positions in that picture.
+        frame: Option<Frame>,
+        /// The window's monitor's scale, which the window is sent at.
         scale: f64,
     },
 }
@@ -66,7 +67,8 @@ pub fn window_crop(offset: (i32, i32), size: (i32, i32), scale: f64) -> Crop {
 pub fn window_pixels(width: i32, height: i32, scale: f64) -> (u32, u32) {
     let px = |logical: i32, min: u32| {
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
-        let pixels = (f64::from(logical.max(1)) * scale).ceil().min(8192.0);
+        // Up, but not for float noise: 960 at 1.3333333730697632 (GNOME's 133 %) is 1280.
+        let pixels = (f64::from(logical.max(1)) * scale - 1e-3).ceil().clamp(1.0, 8192.0);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1..=8192
         let pixels = pixels as u32;
         (pixels + pixels % 2).max(min)
@@ -100,15 +102,16 @@ pub trait Running: Send {
     fn size(&self) -> Option<(u32, u32)>;
     /// Where input aimed at this stream goes, if anywhere.
     fn input(&self) -> Option<Arc<dyn InputSink>>;
-    /// Stream pixels per logical pixel (the monitor's scale).
+    /// Input positions' pixels per logical pixel: a monitor's scale (Mutter takes a monitor's
+    /// positions in its pixels), 1 for a window (in logical pixels).
     fn scale(&self) -> f64;
-    /// The size, in the source's pixels, that input positions span: the encoded size, unless the
-    /// picture was scaled down (Standard sharpness), when it is the size before scaling.
+    /// The size, in the pixels input positions are in, that they span: the encoded size, unless
+    /// the picture was scaled (Standard sharpness, a window), when it is the size before.
     fn input_size(&self) -> Option<(u32, u32)> {
         self.size()
     }
-    /// Where the sent picture's top left is in the source's pixels, which input positions are in
-    /// (a cropped window's frame is inside a larger picture).
+    /// Where the sent picture's top left is in the pixels input positions are in (a window's
+    /// frame is inside its buffer, past the shadows).
     fn origin(&self) -> (u32, u32) {
         (0, 0)
     }
@@ -151,7 +154,10 @@ struct GnomeRunning {
     session: Arc<mutter::Session>,
     pipeline: Pipeline,
     scale: f64,
-    origin: (u32, u32),
+    /// For a window, its frame: Mutter takes a window's pointer positions in logical pixels from
+    /// its buffer's top left, whatever the scale of its picture (2026-12-07: at 133 % a click
+    /// aimed at the middle landed at twice its distance from the corner).
+    frame: Option<Frame>,
     ran: Wanted,
     /// The source's size before scaling, when it is scaled.
     unscaled: Option<(u32, u32)>,
@@ -170,6 +176,10 @@ impl Running for GnomeRunning {
         self.ran
     }
     fn input_size(&self) -> Option<(u32, u32)> {
+        if let Some(frame) = self.frame {
+            let side = |v: i32| u32::try_from(v).unwrap_or(0).max(1);
+            return Some((side(frame.size.0), side(frame.size.1)));
+        }
         self.unscaled.or_else(|| self.pipeline.size())
     }
     fn software_encoder(&self) -> bool {
@@ -182,10 +192,15 @@ impl Running for GnomeRunning {
         Some(Arc::clone(&self.session) as Arc<dyn InputSink>)
     }
     fn scale(&self) -> f64 {
-        self.scale
+        if self.frame.is_some() {
+            1.0 // positions in logical pixels
+        } else {
+            self.scale
+        }
     }
     fn origin(&self) -> (u32, u32) {
-        self.origin
+        let at = |v: i32| u32::try_from(v).unwrap_or(0);
+        self.frame.map_or((0, 0), |f| (at(f.offset.0), at(f.offset.1)))
     }
     fn area(&self) -> Option<crate::pointer::Area> {
         self.area
@@ -248,13 +263,14 @@ impl Screen for GnomeScreen {
                 _ => String::new(),
             };
             let monitor = mutter::monitor(&connector).await;
-            let (source, size, crop, scale, pixels) = match request.target {
+            let (source, size, frame, scale, pixels) = match request.target {
                 Target::Monitor(connector) => {
                     (mutter::Source::Monitor(connector), None, None, monitor.scale, monitor.pixels)
                 }
                 Target::Virtual { width, height } => (mutter::Source::Virtual, Some((width, height)), None, 1.0, None),
-                Target::Window { key, crop, scale } => {
-                    (mutter::Source::Window(key), None, crop, scale, crop.map(|c| (c.width, c.height)))
+                Target::Window { key, frame, scale } => {
+                    let pixels = frame.map(|f| window_pixels(f.size.0, f.size.1, scale));
+                    (mutter::Source::Window(key), None, frame, scale, pixels)
                 }
                 Target::Placeholder(words) => {
                     // The monitor's shape, from Mutter's display settings (no capture); 1280×800
@@ -266,14 +282,21 @@ impl Screen for GnomeScreen {
                 }
             };
             let ran = quality::held(request.wanted, monitor.refresh_hz, encoder.is_software());
-            let scale_to = pixels.and_then(|p| quality::scaled(p, scale, ran.capture_scale));
+            let mut scale_to = pixels.and_then(|p| quality::scaled(p, scale, ran.capture_scale));
             let cursor = if request.pointer_apart { mutter::CursorMode::Hidden } else { mutter::CursorMode::Embedded };
             let session = Arc::new(mutter::Session::start(&source, cursor).await?);
+            // A window is cut from Mutter's picture at the scale Mutter drew it, then sent at its
+            // monitor's (or Standard): the size here, whatever the picture's scale turns out to be.
+            let window =
+                frame.map(|frame| capture::WindowCut { frame, picture_width: session.size.map(|s| s.0), scale });
+            if window.is_some() {
+                scale_to = scale_to.or(pixels);
+            }
             let settings = capture::Settings {
                 bitrate: quality::bitrate_at(ran.bitrate, ran.fps),
                 fps: ran.fps,
                 size,
-                crop,
+                window,
                 scale_to,
                 prioritize_speed: ran.prioritize_speed,
             };
@@ -284,11 +307,9 @@ impl Screen for GnomeScreen {
                     return Err(e);
                 }
             };
-            // Where the kept picture starts, as `videocrop` will place it (even edges).
-            let origin = crop.map_or((0, 0), |c| (c.left & !1, c.top & !1));
             let unscaled = scale_to.and(pixels);
             let area = if matches!(source, mutter::Source::Monitor(_)) { monitor.area } else { None };
-            Ok(Box::new(GnomeRunning { session, pipeline, scale, origin, ran, unscaled, area }) as Box<dyn Running>)
+            Ok(Box::new(GnomeRunning { session, pipeline, scale, frame, ran, unscaled, area }) as Box<dyn Running>)
         })
     }
 }
@@ -313,6 +334,7 @@ mod tests {
         assert_eq!(window_pixels(800, 600, 2.0), (1600, 1200), "a 200 % monitor");
         assert_eq!(window_pixels(364, 85, 1.0), (364, 86), "odd heights round up");
         assert_eq!(window_pixels(501, 301, 1.25), (628, 378), "fractional scales round up, then to even");
+        assert_eq!(window_pixels(960, 600, 1.333_333_373_069_763_2), (1280, 800), "133 %, as GNOME stores it");
         assert_eq!(window_pixels(40, 20, 1.0), MIN_FRAME);
         assert_eq!(window_pixels(100_000, 0, f64::NAN), (8192, 48));
     }

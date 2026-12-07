@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! pipewiresrc (Mutter's node) → [size caps] → [videocrop: a window's frame] → queue (1, leaky)
-//!     → [videoscale: Standard sharpness] → HEVC encoder → h265parse
+//!     → [videoscale: a window to its monitor's scale, or Standard sharpness] → HEVC encoder
+//!     → h265parse
 //!     → appsink (Annex B, one access unit per buffer) → AccessUnit → the coordinator
 //! ```
 //!
@@ -148,6 +149,54 @@ impl Crop {
     }
 }
 
+/// A window's frame in Mutter's picture of it, in logical pixels: `offset` is its top left from
+/// the window's buffer's (the shadows' width), `size` the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frame {
+    /// The frame's top left from the buffer's.
+    pub offset: (i32, i32),
+    /// The frame's size.
+    pub size: (i32, i32),
+}
+
+/// Where a window's frame is in the source's pixels, and the source's pixels per logical pixel
+/// ([`place`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// The part kept, as `videocrop` keeps it (even, inside the source).
+    pub crop: Crop,
+    /// The source's pixels per logical pixel.
+    pub scale: f64,
+}
+
+/// The window to cut out of Mutter's picture.
+#[derive(Debug, Clone, Copy)]
+pub struct WindowCut {
+    /// Its frame.
+    pub frame: Frame,
+    /// The picture's width in logical pixels (the stream's `size` parameter), from which its
+    /// scale follows; `None`: [`WindowCut::scale`] is taken.
+    pub picture_width: Option<i32>,
+    /// The scale to take when the picture's width is not known (the monitor's).
+    pub scale: f64,
+}
+
+/// Where `frame` is in a window's picture of `source` pixels, `picture_width` logical pixels
+/// wide (`None`: at `scale`).
+///
+/// Mutter draws a window into its picture at a whole scale, the monitor's rounded up (2 on a
+/// monitor at 133 %), in a picture of the monitor's logical size at that scale, so the frame's
+/// place in it is not its place at the monitor's own scale (2026-12-07: the device saw the top
+/// left two thirds of each window, "zoomed in").
+pub fn place(frame: Frame, source: (u32, u32), picture_width: Option<i32>, scale: f64) -> Placed {
+    let scale = picture_width.filter(|w| *w > 0 && source.0 > 0).map_or(scale, |w| f64::from(source.0) / f64::from(w));
+    let wanted = crate::screen::window_crop(frame.offset, frame.size, scale);
+    let [left, right, top, bottom] = wanted.edges(source.0, source.1);
+    let crop =
+        Crop { left, top, width: source.0.saturating_sub(left + right), height: source.1.saturating_sub(top + bottom) };
+    Placed { crop, scale }
+}
+
 /// What to make.
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
@@ -157,9 +206,10 @@ pub struct Settings {
     pub fps: u32,
     /// For a virtual monitor: the size to ask for, in pixels (`None`: the source's own size).
     pub size: Option<(u32, u32)>,
-    /// The part of the source to send (`None`: all of it).
-    pub crop: Option<Crop>,
-    /// The size to scale it to (`None`: its own); Standard sharpness on a HiDPI source.
+    /// The window to cut out of the source (`None`: all of it).
+    pub window: Option<WindowCut>,
+    /// The size to scale it to (`None`: its own): a window to its monitor's scale, and Standard
+    /// sharpness on a HiDPI source.
     pub scale_to: Option<(u32, u32)>,
     /// Prefer encoding speed over quality.
     pub prioritize_speed: bool,
@@ -209,8 +259,8 @@ fn source_chain(node_id: u32, encoder: Encoder, settings: Settings) -> Result<Ve
         .property_from_str("leaky", "downstream")
         .build()?;
     let mut chain = vec![src, filter];
-    if let Some(crop) = settings.crop {
-        chain.push(crop_element(crop)?);
+    if let Some(window) = settings.window {
+        chain.push(crop_element(window)?);
     }
     chain.push(queue);
     if let Some((w, h)) = settings.scale_to {
@@ -238,9 +288,10 @@ fn rates(fps: u32) -> Vec<gst::Fraction> {
     out.into_iter().map(|r| gst::Fraction::new(r, 1)).collect()
 }
 
-/// A `videocrop` that keeps `crop`. Its edges depend on the source's size, which PipeWire settles
-/// only while negotiating, so they are set from the caps as they arrive (and again if they change).
-fn crop_element(crop: Crop) -> Result<gst::Element> {
+/// A `videocrop` that keeps a window's frame. Its edges depend on the source's size, which
+/// PipeWire settles only while negotiating, so they are set from the caps as they arrive (and
+/// again if they change).
+fn crop_element(window: WindowCut) -> Result<gst::Element> {
     let element = gst::ElementFactory::make("videocrop").build()?;
     let pad = element.static_pad("sink").ok_or_else(|| anyhow!("videocrop without a sink pad"))?;
     let weak = element.downgrade();
@@ -252,10 +303,12 @@ fn crop_element(crop: Crop) -> Result<gst::Element> {
                     .structure(0)
                     .and_then(|s| Some((s.get::<i32>("width").ok()?, s.get::<i32>("height").ok()?)));
                 if let (Some(element), Some((w, h))) = (weak.upgrade(), size) {
-                    let [left, right, top, bottom] =
-                        crop.edges(u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
-                    tracing::debug!("source {w}×{h}, keeping {crop:?}: crop {left} {right} {top} {bottom}");
-                    for (name, value) in [("left", left), ("right", right), ("top", top), ("bottom", bottom)] {
+                    let source = (u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
+                    let placed = place(window.frame, source, window.picture_width, window.scale);
+                    let c = placed.crop;
+                    let (right, bottom) = (source.0 - c.left - c.width, source.1 - c.top - c.height);
+                    tracing::debug!("source {w}×{h} at scale {}, keeping {c:?}", placed.scale);
+                    for (name, value) in [("left", c.left), ("right", right), ("top", c.top), ("bottom", bottom)] {
                         element.set_property(name, i32::try_from(value).unwrap_or(0));
                     }
                 }
@@ -446,7 +499,23 @@ impl Drop for Pipeline {
 
 #[cfg(test)]
 mod crop_tests {
-    use super::Crop;
+    use super::{place, Crop, Frame};
+
+    #[test]
+    fn a_window_is_found_at_the_scale_mutter_drew_it() {
+        // A maximised window on a 2560×1600 monitor at 133 % (1920×1200 logical): Mutter's
+        // picture is 3840×2400, the window in it at 2.
+        let frame = Frame { offset: (0, 0), size: (1871, 1168) };
+        let placed = place(frame, (3840, 2400), Some(1920), 4.0 / 3.0);
+        assert!((placed.scale - 2.0).abs() < 1e-9);
+        assert_eq!(placed.crop, Crop { left: 0, top: 0, width: 3742, height: 2336 });
+        // With shadows around it, at 1.
+        let frame = Frame { offset: (14, 12), size: (364, 85) };
+        let placed = place(frame, (1280, 800), Some(1280), 1.0);
+        assert_eq!(placed.crop, Crop { left: 14, top: 12, width: 364, height: 86 });
+        // The picture's width unknown: the scale given.
+        assert!((place(frame, (2560, 1600), None, 2.0).scale - 2.0).abs() < 1e-9);
+    }
 
     #[test]
     fn a_crop_fits_inside_the_source_and_is_even() {

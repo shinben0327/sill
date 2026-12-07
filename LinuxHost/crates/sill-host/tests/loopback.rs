@@ -811,8 +811,8 @@ async fn windows_are_listed_picked_commanded_and_followed() {
     tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: 1 }))).await.unwrap();
     list_where(&mut tls, &mut reader, |l| l.active == StreamSource::Window { id: 1 }).await;
     until(&mut tls, &mut reader, Kind::ParameterSets).await;
-    let crop = sill_host::capture::Crop { left: 0, top: 0, width: 800, height: 600 };
-    let window_target = |key| Target::Window { key, crop: Some(crop), scale: 1.0 };
+    let frame = sill_host::capture::Frame { offset: (0, 0), size: (800, 600) };
+    let window_target = |key| Target::Window { key, frame: Some(frame), scale: 1.0 };
     assert_eq!(screen.targets.lock().unwrap().last(), Some(&window_target(notes.key)), "at the window's size");
     assert_eq!(desktop.acted(1).await, [(notes.key, WindowAction::Activate)]);
 
@@ -977,6 +977,101 @@ async fn gnome_windows(probe: std::path::PathBuf) {
 
     tls.write_all(&send(Kind::WindowCommand, messages::encode(&full_screen))).await.unwrap();
     list_where(&mut tls, &mut reader, |l| l.windows.iter().find(is_probe).is_some_and(|w| w.width == 1280)).await;
+}
+
+/// Sets the headless shell's one monitor to `scale` (GNOME's 133 % is 1.3333333730697632).
+fn apply_monitor_scale(scale: &str) {
+    let call = |method: &str, args: &[&str]| {
+        let out = std::process::Command::new("gdbus")
+            .args(["call", "--session", "-d", "org.gnome.Mutter.DisplayConfig", "-o"])
+            .args(["/org/gnome/Mutter/DisplayConfig", "-m"])
+            .arg(format!("org.gnome.Mutter.DisplayConfig.{method}"))
+            .args(args)
+            .output()
+            .expect("gdbus runs");
+        assert!(out.status.success(), "{method}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let state = call("GetCurrentState", &[]);
+    let serial = state.trim_start_matches("(uint32 ").split(',').next().unwrap().to_owned();
+    let quoted: Vec<&str> = state.split('\'').collect();
+    let (connector, mode) = (quoted[1], quoted.iter().find(|q| q.contains('@')).unwrap());
+    let config = format!("[(0, 0, {scale}, 0, true, [('{connector}', '{mode}', @a{{sv}} {{}})])]");
+    call("ApplyMonitorsConfig", &[&serial, "1", &config, "@a{sv} {}"]);
+}
+
+/// The monitor at a scale until dropped, then at 1 again, for the tests after.
+struct MonitorScale;
+
+impl MonitorScale {
+    fn set(scale: &str) -> MonitorScale {
+        apply_monitor_scale(scale);
+        MonitorScale
+    }
+}
+
+impl Drop for MonitorScale {
+    fn drop(&mut self) {
+        apply_monitor_scale("1.0");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs GNOME: run through scripts/headless-test.sh"]
+async fn a_window_streams_whole_at_a_fractional_scale() {
+    let Some(probe) = std::env::var_os("SILL_TEST_PROBE_LOG") else {
+        eprintln!("skipped: run through scripts/headless-test.sh");
+        return;
+    };
+    let _ = tracing_subscriber::fmt().with_env_filter("sill_host=debug").with_test_writer().try_init();
+    let scale = MonitorScale::set("1.3333333730697632");
+    let done = tokio::time::timeout(Duration::from_secs(30), fractional_window(probe.into())).await;
+    drop(scale);
+    done.expect("done within 30 s");
+}
+
+/// At 133 % Mutter draws a window into its picture at 2: the window is still sent whole, at
+/// 133 %, and a click lands where it was aimed (2026-12-07: devices saw the top left two thirds).
+async fn fractional_window(probe: std::path::PathBuf) {
+    let desktop = sill_host::desktop::GnomeDesktop::connect().await.expect("the extension runs");
+    let screen = sill_host::screen::GnomeScreen::new().unwrap();
+    let t = start_host_on(Arc::new(screen), Arc::new(desktop)).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let device = Identity::generate();
+    let mut tls =
+        dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+    let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+    let send = |kind, payload| Message::new(kind, payload).to_bytes().unwrap();
+    let is_probe = |w: &&sill_protocol::messages::WindowInfo| w.title == "Sill input probe";
+    let list = list_where(&mut tls, &mut reader, |l| {
+        l.windows.iter().find(is_probe).is_some_and(|w| (w.width, w.height) == (960, 600))
+    })
+    .await;
+    let window = list.windows.iter().find(is_probe).unwrap().clone();
+
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: window.id }))).await.unwrap();
+    let running = loop {
+        let m = until(&mut tls, &mut reader, Kind::HostSettings).await;
+        if let Some(stream) = messages::decode::<HostSettingsState>(&m.payload).unwrap().stream {
+            break stream;
+        }
+    };
+    assert_eq!((running.width, running.height), (1280, 800), "960×600 at 133 %, all of it");
+
+    let input = |event: serde_json::Value| send(Kind::Input, serde_json::to_vec(&event).unwrap());
+    for (fx, fy, want) in [(0.25, 0.25, "PRESS 1 1 240 150"), (0.75, 0.75, "PRESS 1 1 720 450")] {
+        tls.write_all(&input(serde_json::json!({"pointer": {"_0": "leftDown", "x": fx, "y": fy}}))).await.unwrap();
+        tls.write_all(&input(serde_json::json!({"pointer": {"_0": "leftUp", "x": fx, "y": fy}}))).await.unwrap();
+        let mut log = String::new();
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            log = std::fs::read_to_string(&probe).unwrap();
+            if log.contains(want) {
+                break;
+            }
+        }
+        assert!(log.contains(want), "a click at ({fx}, {fy}): {want}\n{log}");
+    }
 }
 
 #[tokio::test]

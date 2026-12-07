@@ -81,6 +81,8 @@ trait ScreenCastSession {
 trait ScreenCastStream {
     #[zbus(signal, name = "PipeWireStreamAdded")]
     fn pipewire_stream_added(&self, node_id: u32) -> zbus::Result<()>;
+    #[zbus(property)]
+    fn parameters(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
 }
 
 /// How the pointer appears in the stream (`cursor-mode`).
@@ -111,6 +113,9 @@ pub struct Session {
     stream_path: String,
     /// The PipeWire node to read frames from.
     pub node_id: u32,
+    /// The stream's size in logical pixels (its `size` parameter): a window's picture is its
+    /// monitor's logical size.
+    pub size: Option<(i32, i32)>,
 }
 
 impl std::fmt::Debug for Session {
@@ -158,7 +163,11 @@ impl Session {
             Ok(None) => bail!("the stream ended before it began"),
             Err(_) => bail!("no PipeWire stream within 5 s"),
         };
-        Ok(Session { remote, stream_path: stream_path.to_string(), node_id })
+        let size = stream.parameters().await.ok().and_then(|p| {
+            let size = p.get("size")?;
+            <(i32, i32)>::try_from(size.try_clone().ok()?).ok()
+        });
+        Ok(Session { remote, stream_path: stream_path.to_string(), node_id, size })
     }
 
     /// The stream's object path, which input calls name.

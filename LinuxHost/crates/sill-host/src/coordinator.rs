@@ -1291,7 +1291,7 @@ impl Coordinator {
             }
             StreamSource::Window { id } => self.catalog.get(id).map(|w| Target::Window {
                 key: w.key,
-                crop: Some(screen::window_crop(w.frame_offset, (w.width, w.height), w.scale)),
+                frame: Some(crate::capture::Frame { offset: w.frame_offset, size: (w.width, w.height) }),
                 scale: w.scale,
             }),
             StreamSource::Desktop {} => Some(self.desktop_target()),
