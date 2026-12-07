@@ -138,6 +138,18 @@ const LAUNCH_REPEAT: Duration = Duration::from_secs(3);
 /// an app had just opened was screencast and resized at once, before it had drawn a frame.
 const NEW_WINDOW_SETTLE: Duration = Duration::from_millis(1500);
 
+/// How long after the Virtual Desktop stops its monitor still counts as this host's if a look
+/// still lists it: Mutter removes it a moment after the stream ends.
+const VIRTUAL_GONE_WITHIN: Duration = Duration::from_secs(5);
+
+/// The virtual monitors there were before this host's Virtual Desktop started, and when it
+/// stopped (`None` while it streams).
+#[derive(Debug, Clone)]
+struct VirtualWatch {
+    before: Vec<String>,
+    stopped: Option<Instant>,
+}
+
 /// Waits until `when`, or forever without one.
 async fn sleep_until(when: Option<tokio::time::Instant>) {
     match when {
@@ -256,9 +268,10 @@ pub struct Coordinator {
     stops: Vec<crate::displays::Stop>,
     /// The monitors at the last look.
     monitors: Vec<crate::mutter::Display>,
-    /// The virtual monitors there were when this host's Virtual Desktop started (`Some` while it
-    /// streams), and those it made ([`crate::displays::own_virtual`]), never stops.
-    virtual_before: Option<Vec<String>>,
+    /// The virtual monitors there were when this host's Virtual Desktop started, kept while it
+    /// streams and until its monitor is seen gone after ([`VirtualWatch`]), and those it made
+    /// ([`crate::displays::own_virtual`]), never stops.
+    virtual_before: Option<VirtualWatch>,
     own_virtual: Vec<String>,
     /// The stop a device stepped to (kind 47), by its key, while a device is connected.
     desktop_choice: Option<String>,
@@ -1359,13 +1372,18 @@ impl Coordinator {
     fn start(&mut self, source: StreamSource, target: Target, raise: bool) {
         // The Virtual Desktop's monitor is this host's own, never a stop: the virtual monitors
         // there are before it starts are not.
+        // After it stops, a look can still list its monitor, which Mutter removes a moment later
+        // (2026-12-07: "Meta-0" showed as a stop for a second, and a device stepped to it).
         if matches!(target, Target::Virtual { .. }) {
-            if self.virtual_before.is_none() {
+            if let Some(watch) = &mut self.virtual_before {
+                watch.stopped = None;
+            } else {
                 let before = self.monitors.iter().filter(|d| crate::displays::is_virtual(d));
-                self.virtual_before = Some(before.map(|d| d.connector.clone()).collect());
+                let before = before.map(|d| d.connector.clone()).collect();
+                self.virtual_before = Some(VirtualWatch { before, stopped: None });
             }
         } else {
-            self.virtual_before = None;
+            self.virtual_stopped();
         }
         // Windows this host sized go back, but the one that streams next.
         let keep = match target {
@@ -1568,7 +1586,7 @@ impl Coordinator {
         let was_running = matches!(self.stream, Stream::Running(_));
         self.stream = Stream::Idle; // dropping a Running stops its pipeline and session
         self.pointer_watch = None; // and dropping the watch ends it
-        self.virtual_before = None;
+        self.virtual_stopped();
         if was_running {
             self.input.target(None);
         }
@@ -1686,8 +1704,23 @@ impl Coordinator {
         });
     }
 
+    /// The Virtual Desktop stopped streaming, if it did: its monitor is watched until it is gone.
+    fn virtual_stopped(&mut self) {
+        if let Some(watch) = self.virtual_before.as_mut() {
+            watch.stopped.get_or_insert_with(Instant::now);
+        }
+    }
+
     fn displays_found(&mut self, displays: &[crate::mutter::Display]) {
-        self.own_virtual = crate::displays::own_virtual(displays, self.virtual_before.as_deref(), &self.own_virtual);
+        let before = self.virtual_before.as_ref().map(|w| w.before.as_slice());
+        self.own_virtual = crate::displays::own_virtual(displays, before, &self.own_virtual);
+        // Stopped, and its monitor gone (or long enough ago that a new one is another app's).
+        if let Some(stopped) = self.virtual_before.as_ref().and_then(|w| w.stopped) {
+            if self.own_virtual.is_empty() || stopped.elapsed() >= VIRTUAL_GONE_WITHIN {
+                self.virtual_before = None;
+                self.own_virtual.clear();
+            }
+        }
         self.monitors = displays.to_vec();
         let stops = crate::displays::stops(displays, self.host.config().virtual_desktop, &self.own_virtual);
         if stops != self.stops {

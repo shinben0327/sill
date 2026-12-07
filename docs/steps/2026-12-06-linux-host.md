@@ -544,3 +544,10 @@ extension never ran, and without it the host's desktop had no apps either.
   over its frame in logical pixels.
 - Test: `a_window_streams_whole_at_a_fractional_scale` sets the headless monitor to 133 % and
   checks the stream's size (960×600 at 133 % is 1280×800) and two clicks.
+- **The Virtual Desktop's monitor as a stop again**: stepping from the Virtual Desktop to the
+  laptop's screen stopped its stream, and the look right after still listed `Meta-0`, which Mutter
+  removes a moment later; the host had already forgotten it was its own, so it showed as a third
+  stop, and a device stepped to it. The host now watches its virtual monitor after its stream
+  stops, until a look shows it gone (or 5 s pass: `VIRTUAL_GONE_WITHIN`). The fake screen in
+  `the_desktop_steps_through_each_monitor_then_the_virtual_desktop` keeps `Meta-0` listed after
+  the Virtual Desktop stops, as Mutter does.

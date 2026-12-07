@@ -260,8 +260,9 @@ struct FakeScreen {
     pointer_apart: std::sync::Mutex<Vec<bool>>,
     /// The last start's events, to end its stream as Mutter would.
     events: std::sync::Mutex<Option<mpsc::Sender<CaptureEvent>>>,
-    /// The monitors it says there are.
-    displays: Vec<sill_host::mutter::Display>,
+    /// The monitors it says there are; a Virtual Desktop's start adds its virtual monitor
+    /// (`Meta-0`), which stays listed, as Mutter's does for a moment after it stops.
+    displays: std::sync::Mutex<Vec<sill_host::mutter::Display>>,
 }
 
 struct FakeRunning {
@@ -337,13 +338,21 @@ impl Drop for FakeRunning {
 
 impl Screen for FakeScreen {
     fn displays(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<sill_host::mutter::Display>> + Send>> {
-        let displays = self.displays.clone();
+        let displays = self.displays.lock().unwrap().clone();
         Box::pin(async move { displays })
     }
 
     fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
         self.starts.fetch_add(1, Ordering::SeqCst);
         self.targets.lock().unwrap().push(request.target.clone());
+        let mut displays = self.displays.lock().unwrap();
+        if matches!(request.target, Target::Virtual { .. }) && !displays.is_empty() {
+            if let Some(first) = displays.first().cloned() {
+                let name = "Virtual monitor".to_owned();
+                displays.push(sill_host::mutter::Display { connector: "Meta-0".into(), name, primary: false, ..first });
+            }
+        }
+        drop(displays);
         self.wanted.lock().unwrap().push(request.wanted);
         self.pointer_apart.lock().unwrap().push(request.pointer_apart);
         let wanted = request.wanted;
@@ -1637,7 +1646,7 @@ async fn the_desktop_steps_through_each_monitor_then_the_virtual_desktop() {
         },
     };
     let screen = Arc::new(FakeScreen {
-        displays: vec![display("DP-2", 1920.0, false), display("eDP-1", 0.0, true)],
+        displays: std::sync::Mutex::new(vec![display("DP-2", 1920.0, false), display("eDP-1", 0.0, true)]),
         ..FakeScreen::default()
     });
     let t = start_host_on(Arc::clone(&screen) as Arc<dyn Screen>, Arc::new(FakeDesktop::default())).await;
@@ -1673,6 +1682,10 @@ async fn the_desktop_steps_through_each_monitor_then_the_virtual_desktop() {
     list_where(&mut tls, &mut reader, |l| l.desktop_display == Some(1)).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Monitor("eDP-1".into())));
+    // Its virtual monitor, still listed after it stopped, is never a stop (2026-12-07).
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Desktop {}))).await.unwrap();
+    let list = list_where(&mut tls, &mut reader, |l| l.active == StreamSource::Desktop {}).await;
+    assert_eq!(list.desktop_displays, Some(3), "{:?}", list.desktop_display_names);
 
     // Locked: no stops, and a tap does nothing.
     lock(&t, sill_host::lock::Reading::ScreenLocked).await;
