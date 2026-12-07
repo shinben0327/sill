@@ -110,6 +110,9 @@ pub struct Geometry {
     pub height: u32,
     /// Stream pixels per logical pixel (2 on a monitor at 200 %).
     pub scale: f64,
+    /// Where the stream's top left is in the pixels the desktop takes positions in (a window's
+    /// frame inside Mutter's larger picture of it); `(0, 0)` for a monitor.
+    pub origin: (u32, u32),
 }
 
 /// A gesture whose end never comes is finished after this long with no traffic.
@@ -137,6 +140,12 @@ pub struct Pointer {
 }
 
 impl Pointer {
+    /// The stream's new size; what is down stays down.
+    pub fn resize(&mut self, geometry: Geometry) {
+        self.geometry = geometry;
+        self.last = None; // the next motion is sent even if it lands on the old pixel
+    }
+
     /// A pointer with nothing down in `geometry`.
     pub fn new(geometry: Geometry) -> Pointer {
         Pointer { geometry, last: None, left: None, right: None, scroll: Scroll::Idle, last_scroll: Instant::now() }
@@ -154,7 +163,8 @@ impl Pointer {
         }
         let w = f64::from(self.geometry.width.max(1));
         let h = f64::from(self.geometry.height.max(1));
-        Some(((x * w).clamp(0.0, w - 1.0), (y * h).clamp(0.0, h - 1.0)))
+        let (ox, oy) = (f64::from(self.geometry.origin.0), f64::from(self.geometry.origin.1));
+        Some(((x * w).clamp(0.0, w - 1.0) + ox, (y * h).clamp(0.0, h - 1.0) + oy))
     }
 
     fn move_to(&mut self, x: f64, y: f64, out: &mut Vec<Action>) -> bool {
@@ -282,6 +292,7 @@ enum Command {
     Event { device: Device, shared: Arc<Shared>, event: InputEvent },
     Left(Device),
     Target(Option<(Arc<dyn InputSink>, Geometry)>),
+    Resize(Geometry),
     CommandKey(CommandKey),
 }
 
@@ -323,6 +334,12 @@ impl InputHandle {
     /// Where input lands from now on (`None`: nothing streams, input is dropped).
     pub fn target(&self, target: Option<(Arc<dyn InputSink>, Geometry)>) {
         self.send(Command::Target(target));
+    }
+
+    /// The same stream at a new size (a streamed window was resized): positions map to the new
+    /// size, and what is held stays held.
+    pub fn resize(&self, geometry: Geometry) {
+        self.send(Command::Resize(geometry));
     }
 
     /// What ⌘ maps to.
@@ -374,6 +391,12 @@ async fn run(mut rx: mpsc::Receiver<Command>, command: CommandKey) {
                     target = next.map(|(sink, geometry)| Target { sink, pointer: Pointer::new(geometry) });
                     settle = target.is_some();
                     warm_up()
+                }
+                Some(Command::Resize(geometry)) => {
+                    if let Some(target) = target.as_mut() {
+                        target.pointer.resize(geometry);
+                    }
+                    continue;
                 }
                 Some(Command::CommandKey(c)) => {
                     keyboard.set_command_key(c);
@@ -442,7 +465,7 @@ mod tests {
     use super::*;
 
     fn pointer() -> Pointer {
-        Pointer::new(Geometry { width: 2560, height: 1600, scale: 2.0 })
+        Pointer::new(Geometry { width: 2560, height: 1600, scale: 2.0, origin: (0, 0) })
     }
 
     #[test]
@@ -452,6 +475,23 @@ mod tests {
         assert_eq!(p.pointer(PointerAction::Move, 0.5, 0.25, 1), [], "no move to where it is");
         assert_eq!(p.pointer(PointerAction::Move, 1.0, 1.5, 1), [Action::Motion { x: 2559.0, y: 1599.0 }]);
         assert_eq!(p.pointer(PointerAction::Move, f64::NAN, 0.0, 1), []);
+    }
+
+    #[test]
+    fn a_resized_stream_maps_to_its_new_size_and_keeps_a_held_button() {
+        let mut p = pointer();
+        p.pointer(PointerAction::LeftDown, 0.5, 0.5, 1);
+        p.resize(Geometry { width: 1000, height: 500, scale: 1.0, origin: (14, 12) });
+        assert_eq!(
+            p.pointer(PointerAction::Move, 0.5, 0.5, 1),
+            [Action::Motion { x: 514.0, y: 262.0 }],
+            "a window's frame starts past its shadows"
+        );
+        assert_eq!(
+            p.pointer(PointerAction::LeftUp, 0.5, 0.5, 1),
+            [Action::Button { code: button::LEFT, down: false }],
+            "the drag ends with its up"
+        );
     }
 
     #[test]

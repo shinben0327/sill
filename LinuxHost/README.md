@@ -4,8 +4,10 @@ A host for **GNOME on Wayland** that the Sill app for iPhone and iPad connects t
 to Sill for Mac: find it at home or through your own VPN, pair it with a QR code or a 12-digit
 code, then stream the desktop or single windows and use them from the device.
 
-> Status: early development. Pairing, sessions, streaming the primary monitor and input (pointer,
-> scrolling, keys, typed text) work; windows, apps and the parity features are being built
+> Status: early development. Pairing, sessions, streaming the primary monitor or a single window
+> (sized to the device and put back afterwards), input (pointer, scrolling, keys, typed text), a
+> window's buttons, thumbnails, and the installed apps with their icons work; the parity
+> features (clipboard, sound, the Virtual Desktop, more than one monitor) are being built
 > milestone by milestone. See [docs/linux-host-plan.md](../docs/linux-host-plan.md) for the plan and the
 > checklist, and [docs/steps/2026-12-06-linux-host.md](../docs/steps/2026-12-06-linux-host.md)
 > for the work log.
@@ -16,6 +18,8 @@ code, then stream the desktop or single windows and use them from the device.
 |---|---|
 | `crates/sill-protocol/` | The wire in pure Rust (no I/O): framing, payloads, identities, pairing. Mirrors `Sources/StreamProtocol/` and carries its known-answer tests. |
 | `crates/sill-host/` | The host library and the `sill-linux` binary. |
+| `gnome-extension/` | The GNOME Shell extension that lists and arranges windows ([its README](gnome-extension/README.md)). |
+| `scripts/` | The headless GNOME test harness and its probe window. |
 
 ## Requirements
 
@@ -26,6 +30,8 @@ code, then stream the desktop or single windows and use them from the device.
   `nvh265enc` on NVIDIA or `vah265enc` on Intel/AMD (gstreamer1.0-plugins-bad), or `x265enc` in
   software (gstreamer1.0-plugins-ugly). To build: `libgstreamer1.0-dev
   libgstreamer-plugins-base1.0-dev`.
+- For windows: the GNOME Shell extension, `sill-linux extension install`, then log out and in
+  once. Without it devices see the Desktop and no windows.
 
 ## Build, test, run
 
@@ -42,6 +48,8 @@ Check that this desktop streams before pairing anything:
 ```
 sill-linux check-video                       # the primary monitor, 3 s
 sill-linux check-video --virtual-size 1180x820 --dump /tmp/v.h265   # a virtual monitor; play the file
+sill-linux check-video --window 2613515280   # one window, by the ID `sill-linux extension status` lists
+sill-linux apps --icons /tmp/icons           # the apps devices see in "All apps", and their icons
 SILL_LINUX_ENCODER=x265 sill-linux check-video   # force an encoder: nvenc, vaapi or x265
 cargo test -- --ignored                      # the whole path through a session (needs GNOME)
 scripts/headless-test.sh                     # the same, plus input, in a private headless GNOME Shell
@@ -49,8 +57,9 @@ scripts/headless-test.sh                     # the same, plus input, in a privat
 
 `scripts/headless-test.sh` starts `gnome-shell --headless` with a 1280×800 virtual monitor on a
 private session bus, opens a GTK window that logs what reaches it (`scripts/input-probe.py`), and
-runs the `--ignored` tests against it: nothing shows on your screen and your mouse and keyboard
-are not touched.
+runs the `--ignored` tests against it, with this checkout's GNOME Shell extension installed in
+its private settings: nothing shows on your screen, your mouse and keyboard are not touched, and
+your own extensions and settings are left alone.
 
 ## Configuration
 

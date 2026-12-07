@@ -9,17 +9,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sill_host::capture::CaptureEvent;
-use sill_host::coordinator::{Coordinator, NoDesktop};
+use sill_host::coordinator::Coordinator;
+use sill_host::desktop::{Desktop, DesktopWindow, NoDesktop, WindowAction, Work};
 use sill_host::door::{self, read_one};
 use sill_host::host::{Door, Host, HostEvent};
 use sill_host::input::{axis, button, Action, InputSink};
 use sill_host::keys::{code, KeyAction};
-use sill_host::screen::{NoScreen, Request, Running, Screen, Starting};
+use sill_host::screen::{NoScreen, Request, Running, Screen, Starting, Target};
 use sill_host::store::Store;
 use sill_host::tls;
 use sill_protocol::framing::{caps, Kind, Message, MessageReader};
 use sill_protocol::identity::{base64url, Fingerprint, Identity};
-use sill_protocol::messages::{self, Hello, HostSettingsState, PairRequest, PairResult, StreamSource, WindowList};
+use sill_protocol::messages::{
+    self, Hello, HostSettingsState, LaunchApp, PairRequest, PairResult, StreamSource, WindowCommand, WindowList,
+};
 use sill_protocol::pairing::proof;
 use sill_protocol::video::{AccessUnit, ParameterSets};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -32,6 +35,7 @@ struct TestHost {
     _dir: tempfile::TempDir,
     host: Arc<Host>,
     addr: SocketAddr,
+    events: mpsc::Sender<sill_host::session::Event>,
 }
 
 async fn start_host() -> TestHost {
@@ -39,14 +43,18 @@ async fn start_host() -> TestHost {
 }
 
 async fn start_host_with(screen: Arc<dyn Screen>) -> TestHost {
+    start_host_on(screen, Arc::new(NoDesktop)).await
+}
+
+async fn start_host_on(screen: Arc<dyn Screen>, desktop: Arc<dyn Desktop>) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::load_with(Store::open(dir.path()).unwrap(), true).unwrap();
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(Coordinator::new(Arc::clone(&host), Box::new(NoDesktop), screen).run(rx));
+    tokio::spawn(Coordinator::new(Arc::clone(&host), desktop, screen).run(rx));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(door::serve(Arc::clone(&host), listener, Door::Home, tx));
-    TestHost { _dir: dir, host, addr }
+    tokio::spawn(door::serve(Arc::clone(&host), listener, Door::Home, tx.clone()));
+    TestHost { _dir: dir, host, addr, events: tx }
 }
 
 async fn dial(
@@ -234,6 +242,7 @@ async fn a_wrong_host_key_is_refused_by_the_device() {
 #[derive(Default)]
 struct FakeScreen {
     starts: AtomicUsize,
+    targets: std::sync::Mutex<Vec<Target>>,
     running: Arc<AtomicUsize>,
     input: Arc<RecordingSink>,
 }
@@ -301,8 +310,9 @@ impl Drop for FakeRunning {
 }
 
 impl Screen for FakeScreen {
-    fn start(&self, _request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
+    fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
         self.starts.fetch_add(1, Ordering::SeqCst);
+        self.targets.lock().unwrap().push(request.target);
         self.running.fetch_add(1, Ordering::SeqCst);
         let running = Arc::clone(&self.running);
         let input = Arc::clone(&self.input);
@@ -570,4 +580,362 @@ async fn the_gnome_desktop_takes_input() {
         .map(|l| l.split(' ').nth(1).unwrap().parse::<f64>().unwrap())
         .sum();
     assert!((scrolled - 80.0).abs() < 1.0, "content up by a tenth of 800 px is the view down by 80:\n{log}");
+}
+
+/// A desktop whose windows the test sets, and which keeps what it was asked to do.
+#[derive(Default)]
+struct FakeDesktop {
+    updates: std::sync::Mutex<Option<mpsc::Sender<Vec<DesktopWindow>>>>,
+    initial: Vec<DesktopWindow>,
+    acted: std::sync::Mutex<Vec<(u64, WindowAction)>>,
+    launched: std::sync::Mutex<Vec<String>>,
+    apps: sill_host::apps::Apps,
+}
+
+impl FakeDesktop {
+    /// The desktop's windows change to `windows`.
+    async fn show(&self, windows: Vec<DesktopWindow>) {
+        let updates = self.updates.lock().unwrap().clone().expect("the coordinator watches");
+        updates.send(windows).await.unwrap();
+    }
+
+    /// Waits for the `n`th action and returns them all.
+    async fn acted(&self, n: usize) -> Vec<(u64, WindowAction)> {
+        for _ in 0..200 {
+            if self.acted.lock().unwrap().len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.acted.lock().unwrap().clone()
+    }
+}
+
+impl Desktop for FakeDesktop {
+    fn watch(&self, updates: mpsc::Sender<Vec<DesktopWindow>>) -> Work<()> {
+        let initial = self.initial.clone();
+        *self.updates.lock().unwrap() = Some(updates.clone());
+        Box::pin(async move {
+            updates.send(initial).await?;
+            Ok(())
+        })
+    }
+    fn act(&self, key: u64, action: WindowAction) -> Work<bool> {
+        self.acted.lock().unwrap().push((key, action));
+        Box::pin(async { Ok(true) })
+    }
+    fn launch(&self, app_id: &str) -> Work<bool> {
+        self.launched.lock().unwrap().push(app_id.to_owned());
+        Box::pin(async { Ok(true) })
+    }
+    fn apps(&self) -> Work<sill_host::apps::Apps> {
+        let apps = self.apps.clone();
+        Box::pin(async move { Ok(apps) })
+    }
+    fn thumbnail(&self, key: u64, width: u32, height: u32) -> Work<Option<Vec<u8>>> {
+        // The key and size, as the "JPEG", so a test can see what was asked.
+        Box::pin(async move { Ok(Some(format!("{key} {width}x{height}").into_bytes())) })
+    }
+}
+
+fn window(key: u64, title: &str, app_id: &str) -> DesktopWindow {
+    DesktopWindow {
+        key,
+        title: title.into(),
+        app_id: app_id.into(),
+        app_name: app_id.rsplit('.').next().unwrap().into(),
+        width: 800,
+        height: 600,
+        x: 0,
+        y: 0,
+        maximized: false,
+        frame_offset: (0, 0),
+        fullscreen: false,
+        scale: 1.0,
+    }
+}
+
+/// Reads window lists until one passes `check`.
+async fn list_where(
+    tls: &mut TlsStream<TcpStream>,
+    reader: &mut MessageReader,
+    check: impl Fn(&WindowList) -> bool,
+) -> WindowList {
+    loop {
+        let list: WindowList = messages::decode(&until(tls, reader, Kind::WindowList).await.payload).unwrap();
+        if check(&list) {
+            return list;
+        }
+    }
+}
+
+#[tokio::test]
+async fn windows_are_listed_picked_commanded_and_followed() {
+    let screen = Arc::new(FakeScreen::default());
+    let notes = window(9_000_000_000, "Notes — Text Editor", "org.gnome.TextEditor");
+    let terminal = window(42, "~ — Terminal", "org.gnome.Ptyxis");
+    let desktop = Arc::new(FakeDesktop { initial: vec![notes.clone(), terminal.clone()], ..FakeDesktop::default() });
+    let t = start_host_on(Arc::clone(&screen) as Arc<dyn Screen>, Arc::clone(&desktop) as Arc<dyn Desktop>).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let device = Identity::generate();
+    let mut tls =
+        dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+    let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+    let send = |kind, payload| Message::new(kind, payload).to_bytes().unwrap();
+
+    // The windows, front to back, with small IDs (Mutter's are 64-bit).
+    let list = list_where(&mut tls, &mut reader, |l| l.windows.len() == 2).await;
+    let shown: Vec<(u32, &str, &str, i64)> =
+        list.windows.iter().map(|w| (w.id, w.title.as_str(), w.bundle_id.as_str(), w.width)).collect();
+    assert_eq!(
+        shown,
+        [(1, "Notes — Text Editor", "org.gnome.TextEditor", 800), (2, "~ — Terminal", "org.gnome.Ptyxis", 800)]
+    );
+    // Each window's thumbnail, fitted in 208×132.
+    let mut thumbs = std::collections::BTreeMap::new();
+    while thumbs.len() < 2 {
+        let m = until(&mut tls, &mut reader, Kind::Thumbnail).await;
+        let (id, jpeg) = sill_protocol::blobs::decode_thumbnail(&m.payload).unwrap();
+        thumbs.insert(id, String::from_utf8(jpeg.to_vec()).unwrap());
+    }
+    assert_eq!(thumbs[&1], "9000000000 176x132");
+    assert_eq!(thumbs[&2], "42 176x132");
+
+    // Picking a window streams it by Mutter's ID and brings it forward.
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: 1 }))).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| l.active == StreamSource::Window { id: 1 }).await;
+    until(&mut tls, &mut reader, Kind::ParameterSets).await;
+    let crop = sill_host::capture::Crop { left: 0, top: 0, width: 800, height: 600 };
+    let window_target = |key| Target::Window { key, crop: Some(crop), scale: 1.0 };
+    assert_eq!(screen.targets.lock().unwrap().last(), Some(&window_target(notes.key)), "at the window's size");
+    assert_eq!(desktop.acted(1).await, [(notes.key, WindowAction::Activate)]);
+
+    // The bar's full-screen button: the window is not full screen, so it enters it.
+    let command = WindowCommand { id: 1, action: messages::WindowAction::FullScreen };
+    tls.write_all(&send(Kind::WindowCommand, messages::encode(&command))).await.unwrap();
+    assert_eq!(desktop.acted(2).await[1], (notes.key, WindowAction::Fullscreen(true)));
+    // A window that is not listed is left alone.
+    let stray = WindowCommand { id: 99, action: messages::WindowAction::Close };
+    tls.write_all(&send(Kind::WindowCommand, messages::encode(&stray))).await.unwrap();
+
+    // The streamed window closes: the stream stops and the list says so.
+    desktop.show(vec![terminal.clone()]).await;
+    let list = list_where(&mut tls, &mut reader, |l| l.windows.len() == 1).await;
+    assert_eq!((list.windows[0].id, list.active), (2, StreamSource::None {}));
+    for _ in 0..100 {
+        if screen.running.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(screen.running.load(Ordering::SeqCst), 0, "the stream stopped");
+    assert_eq!(desktop.acted(3).await.len(), 2, "the stray command did nothing");
+
+    // Launching an app: its first new window streams to the device that asked.
+    let launch = LaunchApp { bundle_id: "org.gnome.Calculator".into() };
+    tls.write_all(&send(Kind::LaunchApp, messages::encode(&launch))).await.unwrap();
+    for _ in 0..100 {
+        if !desktop.launched.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*desktop.launched.lock().unwrap(), ["org.gnome.Calculator"]);
+    let calculator = window(77, "Calculator", "org.gnome.Calculator");
+    desktop.show(vec![calculator.clone(), terminal]).await;
+    let list = list_where(&mut tls, &mut reader, |l| l.active != StreamSource::None {}).await;
+    assert_eq!(list.active, StreamSource::Window { id: 3 }, "a new window gets a new ID");
+    assert_eq!(list.windows[0].title, "Calculator");
+    until(&mut tls, &mut reader, Kind::ParameterSets).await;
+    assert_eq!(screen.targets.lock().unwrap().last(), Some(&window_target(calculator.key)));
+}
+
+/// The real window path: the GNOME Shell extension lists the probe window, Mutter streams it
+/// alone, a click lands in it at the stream's place, and its full-screen button works. Run
+/// through `scripts/headless-test.sh`, which installs this checkout's extension.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs scripts/headless-test.sh"]
+async fn the_gnome_windows_are_listed_streamed_and_commanded() {
+    let Some(probe) = std::env::var_os("SILL_TEST_PROBE_LOG") else {
+        eprintln!("skipped: run through scripts/headless-test.sh");
+        return;
+    };
+    let _ = tracing_subscriber::fmt().with_env_filter("sill_host=debug").with_test_writer().try_init();
+    tokio::time::timeout(Duration::from_secs(30), gnome_windows(probe.into())).await.expect("done within 30 s");
+}
+
+async fn gnome_windows(probe: std::path::PathBuf) {
+    let desktop = sill_host::desktop::GnomeDesktop::connect().await.expect("the extension runs");
+    let screen = sill_host::screen::GnomeScreen::new().unwrap();
+    let t = start_host_on(Arc::new(screen), Arc::new(desktop)).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let device = Identity::generate();
+    let mut tls =
+        dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+    let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+    let send = |kind, payload| Message::new(kind, payload).to_bytes().unwrap();
+    let is_probe = |w: &&sill_protocol::messages::WindowInfo| w.title == "Sill input probe";
+
+    let list = list_where(&mut tls, &mut reader, |l| l.windows.iter().any(|w| is_probe(&w))).await;
+    let window = list.windows.iter().find(is_probe).unwrap().clone();
+    assert_eq!(window.bundle_id, "io.github.saffsanity.SillLinux.InputProbe");
+    assert_eq!((window.width, window.height), (1280, 800), "full screen on the 1280×800 monitor");
+    let thumb = until(&mut tls, &mut reader, Kind::Thumbnail).await;
+    let (id, jpeg) = sill_protocol::blobs::decode_thumbnail(&thumb.payload).unwrap();
+    assert_eq!((id, &jpeg[..2]), (window.id, &[0xFF, 0xD8][..]), "a JPEG of the window");
+
+    // Streamed alone: its own size, at scale 1.
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: window.id }))).await.unwrap();
+    let running = loop {
+        let m = until(&mut tls, &mut reader, Kind::HostSettings).await;
+        if let Some(stream) = messages::decode::<HostSettingsState>(&m.payload).unwrap().stream {
+            break stream;
+        }
+    };
+    assert_eq!((running.width, running.height), (1280, 800));
+
+    // A click a quarter of the way in lands there in the window.
+    let input = |event: serde_json::Value| send(Kind::Input, serde_json::to_vec(&event).unwrap());
+    tls.write_all(&input(serde_json::json!({"pointer": {"_0": "leftDown", "x": 0.25, "y": 0.25}}))).await.unwrap();
+    tls.write_all(&input(serde_json::json!({"pointer": {"_0": "leftUp", "x": 0.25, "y": 0.25}}))).await.unwrap();
+    let mut log = String::new();
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        log = std::fs::read_to_string(&probe).unwrap();
+        if log.contains("PRESS 1 1 320 200") {
+            break;
+        }
+    }
+    assert!(log.contains("PRESS 1 1 320 200"), "a click at the window's quarter point:\n{log}");
+
+    // Its full-screen button: out of full screen (smaller), then back in.
+    let full_screen = WindowCommand { id: window.id, action: messages::WindowAction::FullScreen };
+    tls.write_all(&send(Kind::WindowCommand, messages::encode(&full_screen))).await.unwrap();
+    let list =
+        list_where(&mut tls, &mut reader, |l| l.windows.iter().find(is_probe).is_some_and(|w| w.width < 1280)).await;
+    assert_eq!(list.active, StreamSource::Window { id: window.id }, "still streamed, same ID");
+    // The stream follows the window's new size, and the devices' Settings say so.
+    let smaller = loop {
+        let m = until(&mut tls, &mut reader, Kind::HostSettings).await;
+        if let Some(stream) = messages::decode::<HostSettingsState>(&m.payload).unwrap().stream {
+            if stream.width < 1280 {
+                break stream;
+            }
+        }
+    };
+    let now = list.windows.iter().find(is_probe).unwrap();
+    let even = |v: i64| v + v % 2;
+    assert_eq!((smaller.width, smaller.height), (even(now.width), even(now.height)), "the frame alone, no shadows");
+    // A click lands in the frame at the same place, past the shadows Mutter's picture has.
+    tls.write_all(&input(serde_json::json!({"pointer": {"_0": "leftDown", "x": 0.5, "y": 0.75}}))).await.unwrap();
+    tls.write_all(&input(serde_json::json!({"pointer": {"_0": "leftUp", "x": 0.5, "y": 0.75}}))).await.unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let (x, y) = (smaller.width as f64 * 0.5, smaller.height as f64 * 0.75);
+    let landed = |log: &str| {
+        log.lines().filter_map(|l| l.strip_prefix("PRESS 1 1 ")).any(|l| {
+            let p: Vec<f64> = l.split(' ').map(|v| v.parse().unwrap()).collect();
+            (p[0] - x).abs() <= 1.0 && (p[1] - y).abs() <= 1.0
+        })
+    };
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        log = std::fs::read_to_string(&probe).unwrap();
+        if landed(&log) {
+            break;
+        }
+    }
+    assert!(landed(&log), "a click at ({x}, {y}) in the frame:\n{log}");
+    // Sized to the device's panel (text scale 1), then put back when nothing streams.
+    let before = (now.width, now.height);
+    let viewport = serde_json::json!({"width": 500, "height": 300, "scale": 1.0});
+    tls.write_all(&send(Kind::Viewport, serde_json::to_vec(&viewport).unwrap())).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| {
+        l.windows.iter().find(is_probe).is_some_and(|w| (w.width, w.height) == (500, 300))
+    })
+    .await;
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::None {}))).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| {
+        l.windows.iter().find(is_probe).is_some_and(|w| (w.width, w.height) == before)
+    })
+    .await;
+
+    tls.write_all(&send(Kind::WindowCommand, messages::encode(&full_screen))).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| l.windows.iter().find(is_probe).is_some_and(|w| w.width == 1280)).await;
+}
+
+#[tokio::test]
+async fn the_installed_apps_and_their_icons_reach_a_device() {
+    let mut apps = sill_host::apps::Apps::default();
+    apps.list.push(sill_protocol::messages::AppInfo {
+        name: "Text Editor".into(),
+        bundle_id: "org.gnome.TextEditor".into(),
+    });
+    apps.icons.insert("org.gnome.TextEditor".into(), vec![0x89, b'P', b'N', b'G']);
+    let desktop = Arc::new(FakeDesktop { apps, ..FakeDesktop::default() });
+    let t = start_host_on(Arc::new(NoScreen), desktop).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let device = Identity::generate();
+    let mut tls =
+        dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+    let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+    // The list comes with the catalog, or right after it once the first look is done; an app's
+    // icon always comes before a list that names it.
+    let mut icon = None;
+    loop {
+        let m = next_message(&mut tls, &mut reader, true).await;
+        match m.kind {
+            Kind::AppIcon => {
+                icon = sill_protocol::blobs::decode_icon(&m.payload).map(|(id, png)| (id.to_owned(), png.to_vec()));
+            }
+            Kind::AppList => {
+                let list: Vec<sill_protocol::messages::AppInfo> = messages::decode(&m.payload).unwrap();
+                if list.is_empty() {
+                    continue;
+                }
+                assert_eq!(list[0].bundle_id, "org.gnome.TextEditor");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(icon, Some(("org.gnome.TextEditor".to_owned(), vec![0x89, b'P', b'N', b'G'])));
+}
+
+#[tokio::test]
+async fn a_streamed_window_is_sized_to_the_device_and_put_back() {
+    let screen = Arc::new(FakeScreen::default());
+    let one = DesktopWindow { x: 100, y: 50, ..window(1, "One", "org.example.One") };
+    let two = window(2, "Two", "org.example.Two");
+    let desktop = Arc::new(FakeDesktop { initial: vec![one.clone(), two.clone()], ..FakeDesktop::default() });
+    let t = start_host_on(Arc::clone(&screen) as Arc<dyn Screen>, Arc::clone(&desktop) as Arc<dyn Desktop>).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let device = Identity::generate();
+    let mut tls =
+        dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+    let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+    let send = |kind, payload| Message::new(kind, payload).to_bytes().unwrap();
+    list_where(&mut tls, &mut reader, |l| l.windows.len() == 2).await;
+
+    // A 390×700 pt panel at text scale 1, then window One: sized to it, top left kept.
+    let viewport = serde_json::json!({"width": 390, "height": 700, "scale": 1.0});
+    tls.write_all(&send(Kind::Viewport, serde_json::to_vec(&viewport).unwrap())).await.unwrap();
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: 1 }))).await.unwrap();
+    let place = |x, y, width, height| WindowAction::Place(sill_host::shell::Rect { x, y, width, height });
+    let acted = desktop.acted(2).await;
+    assert!(acted.contains(&(1, place(100, 50, 390, 700))), "{acted:?}");
+    assert!(acted.contains(&(1, WindowAction::Activate)), "{acted:?}");
+
+    // It took the size. Window Two next: One goes back to its own frame, Two is sized.
+    desktop.show(vec![DesktopWindow { width: 390, height: 700, ..one.clone() }, two.clone()]).await;
+    list_where(&mut tls, &mut reader, |l| l.windows.first().is_some_and(|w| w.width == 390)).await;
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: 2 }))).await.unwrap();
+    let acted = desktop.acted(5).await;
+    assert!(acted[2..].contains(&(1, place(100, 50, 800, 600))), "One goes back: {acted:?}");
+    assert!(acted[2..].contains(&(2, place(0, 0, 390, 700))), "Two is sized: {acted:?}");
+
+    // The host quits: Two goes back before the coordinator returns.
+    desktop.show(vec![DesktopWindow { width: 390, height: 700, ..two.clone() }, one]).await;
+    list_where(&mut tls, &mut reader, |l| l.windows.first().is_some_and(|w| w.id == 2 && w.width == 390)).await;
+    t.events.send(sill_host::session::Event::Shutdown).await.unwrap();
+    assert_eq!(desktop.acted(6).await.last(), Some(&(2, place(0, 0, 800, 600))));
 }

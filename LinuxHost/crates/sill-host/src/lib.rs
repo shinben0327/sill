@@ -2,6 +2,7 @@
 //!
 //! | Module | Mac host counterpart | What |
 //! |---|---|---|
+//! | [`apps`] | InstalledApps, the catalog's icons | installed apps and 64 px icons from desktop entries |
 //! | [`store`] | KeychainIdentityStore, RemoteAccess's list | identity, recognition key, paired devices on disk |
 //! | [`config`] | HostConfig | `config.toml` |
 //! | [`tls`] | RemoteTLS | pinned mutual TLS 1.3 |
@@ -18,14 +19,21 @@
 //! | [`screen`] | the capture pipeline's owner | start/stop a stream, keyframes, bitrate (GNOME or fake) |
 //! | [`input`] | InputInjector | kind 8 → pointer, buttons, scrolling and keys through Mutter |
 //! | [`keys`] | KeyStrokes, TypedText | HID usages → evdev codes, shortcuts' modifiers, typed text |
+//! | [`desktop`] | WindowCatalog | the window list devices see, actions on windows, launching |
+//! | [`fit`] | WindowSizer, WindowRestore | a streamed window sized to the device's panel, then put back |
+//! | [`shell`] | WindowSizer, AppWindows (Accessibility) | windows through the Sill GNOME Shell extension |
+//! | [`thumbnails`] | WindowCatalog's thumbnails | when each window's thumbnail is due, its size, JPEG |
 //! | [`ui`] | the pairing window | the code and QR code in the terminal, desktop notifications |
 
+pub mod apps;
 pub mod capture;
 pub mod config;
 pub mod control;
 pub mod coordinator;
+pub mod desktop;
 pub mod discovery;
 pub mod door;
+pub mod fit;
 pub mod host;
 pub mod input;
 pub mod keys;
@@ -34,6 +42,8 @@ pub mod origin;
 pub mod pairing;
 pub mod screen;
 pub mod session;
+pub mod shell;
 pub mod store;
+pub mod thumbnails;
 pub mod tls;
 pub mod ui;

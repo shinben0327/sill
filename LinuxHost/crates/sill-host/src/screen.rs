@@ -12,12 +12,12 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::sync::mpsc;
 
-use crate::capture::{self, CaptureEvent, Encoder, Pipeline};
+use crate::capture::{self, CaptureEvent, Crop, Encoder, Pipeline};
 use crate::input::InputSink;
 use crate::mutter;
 
 /// What to stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     /// The primary monitor at its own size.
     Monitor,
@@ -28,8 +28,45 @@ pub enum Target {
         /// Pixels.
         height: u32,
     },
-    /// One window by Mutter's window ID.
-    Window(u64),
+    /// One window.
+    Window {
+        /// Mutter's window ID.
+        key: u64,
+        /// The window's frame within Mutter's picture ([`window_crop`]); `None` sends all of it.
+        ///
+        /// Mutter streams a window as a picture of its monitor's size with the window's buffer,
+        /// shadows included, at the top left, and takes pointer positions in that picture.
+        crop: Option<Crop>,
+        /// Stream pixels per logical pixel (the window's monitor's scale).
+        scale: f64,
+    },
+}
+
+/// The smallest frame the encoders take (NVENC's HEVC minimum); a smaller window sits in the top
+/// left corner of a frame this size.
+pub const MIN_FRAME: (u32, u32) = (144, 48);
+
+/// Where a window's frame is in Mutter's picture of it: `offset` is the frame's top left from its
+/// buffer's (the shadows' width), `size` the frame, both in logical pixels.
+pub fn window_crop(offset: (i32, i32), size: (i32, i32), scale: f64) -> Crop {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 0..=8192
+    let px = |logical: i32| (f64::from(logical.max(0)) * scale).round().min(8192.0) as u32;
+    let (width, height) = window_pixels(size.0, size.1, scale);
+    Crop { left: px(offset.0), top: px(offset.1), width, height }
+}
+
+/// A window's stream size: its frame (logical pixels) at its monitor's scale, rounded up to even
+/// numbers (4:2:0 video halves both) and at least [`MIN_FRAME`].
+pub fn window_pixels(width: i32, height: i32, scale: f64) -> (u32, u32) {
+    let px = |logical: i32, min: u32| {
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let pixels = (f64::from(logical.max(1)) * scale).ceil().min(8192.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 1..=8192
+        let pixels = pixels as u32;
+        (pixels + pixels % 2).max(min)
+    };
+    (px(width, MIN_FRAME.0), px(height, MIN_FRAME.1))
 }
 
 /// A request to start streaming.
@@ -57,6 +94,11 @@ pub trait Running: Send {
     fn input(&self) -> Option<Arc<dyn InputSink>>;
     /// Stream pixels per logical pixel (the monitor's scale).
     fn scale(&self) -> f64;
+    /// Where the sent picture's top left is in the source's pixels, which input positions are in
+    /// (a cropped window's frame is inside a larger picture).
+    fn origin(&self) -> (u32, u32) {
+        (0, 0)
+    }
 }
 
 /// A future that starts a stream.
@@ -87,6 +129,7 @@ struct GnomeRunning {
     session: Arc<mutter::Session>,
     pipeline: Pipeline,
     scale: f64,
+    origin: (u32, u32),
 }
 
 impl Running for GnomeRunning {
@@ -108,6 +151,9 @@ impl Running for GnomeRunning {
     fn scale(&self) -> f64 {
         self.scale
     }
+    fn origin(&self) -> (u32, u32) {
+        self.origin
+    }
 }
 
 impl Drop for GnomeRunning {
@@ -127,15 +173,14 @@ impl Screen for GnomeScreen {
     fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
         let encoder = self.encoder;
         Box::pin(async move {
-            // A monitor's stream is in its pixels; a virtual monitor and a window are at scale 1.
-            let scale = if request.target == Target::Monitor { mutter::primary_scale().await } else { 1.0 };
-            let (source, size) = match request.target {
-                Target::Monitor => (mutter::Source::Monitor(String::new()), None),
-                Target::Virtual { width, height } => (mutter::Source::Virtual, Some((width, height))),
-                Target::Window(id) => (mutter::Source::Window(id), None),
+            // A monitor's stream is in its pixels; a virtual monitor is at scale 1.
+            let (source, size, crop, scale) = match request.target {
+                Target::Monitor => (mutter::Source::Monitor(String::new()), None, None, mutter::primary_scale().await),
+                Target::Virtual { width, height } => (mutter::Source::Virtual, Some((width, height)), None, 1.0),
+                Target::Window { key, crop, scale } => (mutter::Source::Window(key), None, crop, scale),
             };
             let session = Arc::new(mutter::Session::start(&source, mutter::CursorMode::Embedded).await?);
-            let settings = capture::Settings { bitrate: request.bitrate, fps: request.fps, size };
+            let settings = capture::Settings { bitrate: request.bitrate, fps: request.fps, size, crop };
             let pipeline = match Pipeline::start(session.node_id, encoder, settings, events) {
                 Ok(p) => p,
                 Err(e) => {
@@ -143,7 +188,9 @@ impl Screen for GnomeScreen {
                     return Err(e);
                 }
             };
-            Ok(Box::new(GnomeRunning { session, pipeline, scale }) as Box<dyn Running>)
+            // Where the kept picture starts, as `videocrop` will place it (even edges).
+            let origin = crop.map_or((0, 0), |c| (c.left & !1, c.top & !1));
+            Ok(Box::new(GnomeRunning { session, pipeline, scale, origin }) as Box<dyn Running>)
         })
     }
 }
@@ -155,5 +202,28 @@ pub struct NoScreen;
 impl Screen for NoScreen {
     fn start(&self, _request: Request, _events: mpsc::Sender<CaptureEvent>) -> Starting {
         Box::pin(async { Err(anyhow::anyhow!("this host has no screen to stream")) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_streams_at_its_size_in_pixels_even_and_not_too_small() {
+        assert_eq!(window_pixels(800, 600, 1.0), (800, 600));
+        assert_eq!(window_pixels(800, 600, 2.0), (1600, 1200), "a 200 % monitor");
+        assert_eq!(window_pixels(364, 85, 1.0), (364, 86), "odd heights round up");
+        assert_eq!(window_pixels(501, 301, 1.25), (628, 378), "fractional scales round up, then to even");
+        assert_eq!(window_pixels(40, 20, 1.0), MIN_FRAME);
+        assert_eq!(window_pixels(100_000, 0, f64::NAN), (8192, 48));
+    }
+
+    #[test]
+    fn a_window_s_frame_is_found_inside_its_shadows() {
+        let crop = window_crop((14, 12), (364, 85), 1.0);
+        assert_eq!(crop, Crop { left: 14, top: 12, width: 364, height: 86 });
+        let crop = window_crop((14, 12), (800, 600), 2.0);
+        assert_eq!(crop, Crop { left: 28, top: 24, width: 1600, height: 1200 }, "in pixels at 200 %");
     }
 }

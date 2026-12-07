@@ -14,7 +14,7 @@ if [[ "${SILL_HEADLESS_INSIDE:-}" != 1 ]]; then
   export SILL_HEADLESS_INSIDE=1
   # A bare session bus: nothing is started on demand, so the shell starts none of your session's
   # services (accounts, calendars, the keyring), and settings are the defaults (a US layout, no
-  # extensions), the same on every machine.
+  # extensions but ours), the same on every machine.
   bus=$(mktemp -d)
   cat >"$bus/session.conf" <<CONF
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
@@ -28,10 +28,18 @@ if [[ "${SILL_HEADLESS_INSIDE:-}" != 1 ]]; then
 </busconfig>
 CONF
   # Settings from a key file of our own: the defaults, but no "Welcome to GNOME" tour dialog,
-  # which a fresh shell shows and which would take the focus.
-  mkdir -p "$bus/config/glib-2.0/settings"
-  printf '[org/gnome/shell]\nwelcome-dialog-last-shown-version=%s\n' "'9999'" >"$bus/config/glib-2.0/settings/keyfile"
-  export GSETTINGS_BACKEND=keyfile XDG_CONFIG_HOME="$bus/config"
+  # which a fresh shell shows and which would take the focus, and our extension on.
+  # This checkout's GNOME Shell extension (gnome-extension/), installed and enabled in the private
+  # data and settings, so the window tests talk to the extension as it is here.
+  mkdir -p "$bus/config/glib-2.0/settings" "$bus/data/gnome-shell/extensions"
+  cp -r "$here/../gnome-extension/sill-linux@saffsanity.github.io" "$bus/data/gnome-shell/extensions/"
+  cat >"$bus/config/glib-2.0/settings/keyfile" <<KEYS
+[org/gnome/shell]
+welcome-dialog-last-shown-version='9999'
+enabled-extensions=['sill-linux@saffsanity.github.io']
+disable-user-extensions=false
+KEYS
+  export GSETTINGS_BACKEND=keyfile XDG_CONFIG_HOME="$bus/config" XDG_DATA_HOME="$bus/data"
   dbus-run-session --config-file="$bus/session.conf" -- "$0" "$@"
   status=$?
   rm -rf "$bus"
@@ -58,7 +66,8 @@ for _ in $(seq 1 100); do grep -q '^READY' "$SILL_TEST_PROBE_LOG" 2>/dev/null &&
 grep -q '^READY' "$SILL_TEST_PROBE_LOG" || { echo "the probe window did not come up:" >&2; cat "$work/probe.err" >&2; exit 1; }
 
 if [[ $# -eq 0 ]]; then
-  cd "$here/.." && cargo test -- --ignored
+  # One at a time: the tests share the probe window, and one takes it out of full screen.
+  cd "$here/.." && cargo test -- --ignored --test-threads=1
 else
   "$@"
 fi

@@ -192,10 +192,12 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 - [ ] **iPhone test 3**: use the Desktop from the phone
 
 ### M4 — windows
-- [ ] GNOME Shell extension: list, focus, close, minimize, fullscreen, move/resize, over D-Bus
-- [ ] Window catalog → kind 2; per-window capture; thumbnails (kind 3)
-- [ ] Window sized to the device (Mac's WindowSizer), restored afterwards
-- [ ] App list (kind 5) and icons (kind 4) from `.desktop` files; launch (kind 7)
+- [x] GNOME Shell extension: list, focus, close, minimize, fullscreen, maximize, move/resize, launch, over D-Bus (`gnome-extension/`, client `shell.rs`; `sill-linux extension install`)
+- [x] Window catalog → kind 2 (`desktop.rs`, stable `u32` IDs); per-window capture cropped to the frame, restarted on a resize; kind 15 (close, minimize, full screen); a picked window comes forward
+- [x] Thumbnails (kind 3): the Mac's cadence (2 s changed or streamed, 6 s otherwise), 208×132 box, JPEG 60; scaled on the GPU by the extension (`thumbnails.rs`)
+- [x] Window sized to the device's panel at its text scale (Mac's WindowSizer), put back when it stops streaming or the host quits, unless someone resized it meanwhile (`fit.rs`)
+- [x] App list (kind 5) and 64 px icons (kind 4) from desktop entries and the icon theme (`apps.rs`, SVG through resvg); looked for again when a device joins after a minute
+- [x] Launch (kind 7): the app's first new window streams to the device that asked
 
 ### M5 — parity features
 - [ ] Host settings (16/17): quality, resolution, frame rate, sound

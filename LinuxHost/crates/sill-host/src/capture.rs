@@ -116,6 +116,35 @@ pub enum CaptureEvent {
     Ended(String),
 }
 
+/// The part of the source to keep, in source pixels: a window's frame, without the shadows
+/// around it, inside the larger picture Mutter sends for a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Crop {
+    /// From the left edge.
+    pub left: u32,
+    /// From the top edge.
+    pub top: u32,
+    /// Width kept.
+    pub width: u32,
+    /// Height kept.
+    pub height: u32,
+}
+
+impl Crop {
+    /// `videocrop`'s four edges for a source of `width`×`height`: the region moved and cut to fit
+    /// inside it, and even (4:2:0 video halves both directions).
+    pub fn edges(self, width: u32, height: u32) -> [u32; 4] {
+        let fit = |offset: u32, kept: u32, total: u32| {
+            let kept = kept.min(total) & !1;
+            let offset = offset.min(total - kept) & !1;
+            (offset, total - kept - offset)
+        };
+        let (left, right) = fit(self.left, self.width, width);
+        let (top, bottom) = fit(self.top, self.height, height);
+        [left, right, top, bottom]
+    }
+}
+
 /// What to make.
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
@@ -125,6 +154,8 @@ pub struct Settings {
     pub fps: u32,
     /// For a virtual monitor: the size to ask for, in pixels (`None`: the source's own size).
     pub size: Option<(u32, u32)>,
+    /// The part of the source to send (`None`: all of it).
+    pub crop: Option<Crop>,
 }
 
 /// A running capture-and-encode pipeline.
@@ -159,12 +190,44 @@ fn source_chain(node_id: u32, encoder: Encoder, settings: Settings) -> Result<Ve
         .property("max-size-time", 0u64)
         .property_from_str("leaky", "downstream")
         .build()?;
-    let mut chain = vec![src, filter, queue];
+    let mut chain = vec![src, filter];
+    if let Some(crop) = settings.crop {
+        chain.push(crop_element(crop)?);
+    }
+    chain.push(queue);
     if encoder != Encoder::Nvenc {
         // NVENC takes BGRx as it comes; the others want NV12 or I420.
         chain.push(gst::ElementFactory::make("videoconvert").build()?);
     }
     Ok(chain)
+}
+
+/// A `videocrop` that keeps `crop`. Its edges depend on the source's size, which PipeWire settles
+/// only while negotiating, so they are set from the caps as they arrive (and again if they change).
+fn crop_element(crop: Crop) -> Result<gst::Element> {
+    let element = gst::ElementFactory::make("videocrop").build()?;
+    let pad = element.static_pad("sink").ok_or_else(|| anyhow!("videocrop without a sink pad"))?;
+    let weak = element.downgrade();
+    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+        if let Some(gst::PadProbeData::Event(event)) = &info.data {
+            if let gst::EventView::Caps(caps) = event.view() {
+                let size = caps
+                    .caps()
+                    .structure(0)
+                    .and_then(|s| Some((s.get::<i32>("width").ok()?, s.get::<i32>("height").ok()?)));
+                if let (Some(element), Some((w, h))) = (weak.upgrade(), size) {
+                    let [left, right, top, bottom] =
+                        crop.edges(u32::try_from(w).unwrap_or(0), u32::try_from(h).unwrap_or(0));
+                    tracing::debug!("source {w}×{h}, keeping {crop:?}: crop {left} {right} {top} {bottom}");
+                    for (name, value) in [("left", left), ("right", right), ("top", top), ("bottom", bottom)] {
+                        element.set_property(name, i32::try_from(value).unwrap_or(0));
+                    }
+                }
+            }
+        }
+        gst::PadProbeReturn::Ok
+    });
+    Ok(element)
 }
 
 /// An appsink that hands each access unit to `events` without ever waiting.
@@ -236,7 +299,12 @@ impl Pipeline {
         bin.add_many(&chain)?;
         gst::Element::link_many(&chain)?;
         let stopped = watch_bus(&bin, events)?;
-        bin.set_state(gst::State::Playing).context("starting the pipeline")?;
+        if let Err(e) = bin.set_state(gst::State::Playing) {
+            // Back to Null before it is dropped, as GStreamer requires.
+            stopped.store(true, Ordering::Relaxed);
+            let _ = bin.set_state(gst::State::Null);
+            return Err(e).context("starting the pipeline");
+        }
         Ok(Pipeline { bin, encoder_element, encoder, sink, stopped })
     }
 
@@ -270,5 +338,20 @@ impl Drop for Pipeline {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
         let _ = self.bin.set_state(gst::State::Null);
+    }
+}
+
+#[cfg(test)]
+mod crop_tests {
+    use super::Crop;
+
+    #[test]
+    fn a_crop_fits_inside_the_source_and_is_even() {
+        let frame = Crop { left: 14, top: 12, width: 364, height: 86 };
+        assert_eq!(frame.edges(1280, 800), [14, 1280 - 14 - 364, 12, 800 - 12 - 86]);
+        let odd = Crop { left: 15, top: 13, width: 365, height: 87 };
+        assert_eq!(odd.edges(1280, 800), [14, 1280 - 14 - 364, 12, 800 - 12 - 86], "even, never past the region");
+        let off_edge = Crop { left: 1200, top: 0, width: 200, height: 900 };
+        assert_eq!(off_edge.edges(1280, 800), [1080, 0, 0, 0], "moved back inside");
     }
 }

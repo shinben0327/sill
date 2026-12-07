@@ -212,6 +212,9 @@ pub enum Event {
     Received(SessionId, Message),
     /// A session ended.
     Left(SessionId),
+    /// The host is quitting: the coordinator stops the stream, puts back the windows it sized,
+    /// and returns.
+    Shutdown,
 }
 
 /// Runs one session to its end.

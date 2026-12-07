@@ -7,6 +7,9 @@
 //! sill-linux devices            list paired devices
 //! sill-linux remove <name|key>  unpair a device
 //! sill-linux info               this host's name, Mac ID, key and files
+//! sill-linux check-video         stream for a few seconds and report
+//! sill-linux extension install   install the GNOME Shell extension windows need
+//! sill-linux apps [--icons DIR]  the installed apps devices see, and their icons
 //! ```
 
 use std::sync::Arc;
@@ -14,12 +17,13 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
-use sill_host::coordinator::{Coordinator, NoDesktop};
+use sill_host::coordinator::Coordinator;
+use sill_host::desktop::{Desktop, GnomeDesktop, NoDesktop};
 use sill_host::discovery::{self, Advertisement};
 use sill_host::host::{Door, Host};
 use sill_host::screen::{GnomeScreen, NoScreen, Screen};
 use sill_host::store::Store;
-use sill_host::{control, door, ui};
+use sill_host::{control, door, shell, ui};
 use sill_protocol::identity::base64url;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -56,6 +60,9 @@ enum Command {
         /// Stream a virtual monitor of this size (`1180x820`) instead of the primary monitor.
         #[arg(long, value_name = "WxH")]
         virtual_size: Option<String>,
+        /// Stream one window by Mutter's window ID (`sill-linux extension status` lists them).
+        #[arg(long, value_name = "ID", conflicts_with = "virtual_size")]
+        window: Option<u64>,
         /// Seconds to run.
         #[arg(long, default_value_t = 3)]
         seconds: u64,
@@ -64,6 +71,25 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         dump: Option<std::path::PathBuf>,
     },
+    /// List the installed apps devices see in "All apps", and how many have icons.
+    Apps {
+        /// Also write each icon, as sent, to DIR/<app id>.png.
+        #[arg(long, value_name = "DIR")]
+        icons: Option<std::path::PathBuf>,
+    },
+    /// The GNOME Shell extension that lists and arranges windows.
+    Extension {
+        #[command(subcommand)]
+        action: ExtensionAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ExtensionAction {
+    /// Install this version's extension for this user and enable it.
+    Install,
+    /// Say whether it runs.
+    Status,
 }
 
 #[derive(clap::Args, Default)]
@@ -132,9 +158,26 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             }
-            Command::CheckVideo { virtual_size, seconds, dump } => {
-                check_video(virtual_size.as_deref(), seconds, dump.as_deref()).await
+            Command::CheckVideo { virtual_size, window, seconds, dump } => {
+                let target = match (virtual_size, window) {
+                    (Some(s), _) => {
+                        let (w, h) = s.split_once('x').context("--virtual-size is WIDTHxHEIGHT")?;
+                        sill_host::screen::Target::Virtual { width: w.parse()?, height: h.parse()? }
+                    }
+                    (None, Some(key)) => {
+                        // At the window's own size, as the host streams it.
+                        let shell = shell::Shell::connect().await?;
+                        let w = shell.windows().await?.into_iter().find(|w| w.id == key).context("no such window")?;
+                        let offset = (w.frame.x - w.buffer.x, w.frame.y - w.buffer.y);
+                        let crop = sill_host::screen::window_crop(offset, (w.frame.width, w.frame.height), w.scale);
+                        sill_host::screen::Target::Window { key, crop: Some(crop), scale: w.scale }
+                    }
+                    (None, None) => sill_host::screen::Target::Monitor,
+                };
+                check_video(target, seconds, dump.as_deref()).await
             }
+            Command::Extension { action } => extension(action).await,
+            Command::Apps { icons } => list_apps(icons.as_deref()).await,
             Command::Info => {
                 let host = Host::load(store.clone())?;
                 println!("Name     {}", host.name());
@@ -166,7 +209,14 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
             Arc::new(NoScreen)
         }
     };
-    tokio::spawn(Coordinator::new(Arc::clone(&host), Box::new(NoDesktop), screen).run(events_rx));
+    let desktop: Arc<dyn Desktop> = match GnomeDesktop::connect().await {
+        Ok(d) => Arc::new(d),
+        Err(e) => {
+            tracing::warn!("no windows, only the Desktop: {e:#}");
+            Arc::new(NoDesktop)
+        }
+    };
+    let coordinator = tokio::spawn(Coordinator::new(Arc::clone(&host), desktop, screen).run(events_rx));
     tokio::spawn(ui::run(Arc::clone(&host), !args.no_notify));
 
     let home = TcpListener::bind(("::", args.port)).await.context("binding the home door")?;
@@ -229,23 +279,69 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
 
     shutdown_signal().await;
     tracing::info!("stopping");
+    // The coordinator puts back the windows it sized before the host goes.
+    if events_tx.send(sill_host::session::Event::Shutdown).await.is_ok() {
+        let _ = tokio::time::timeout(Duration::from_secs(5), coordinator).await;
+    }
     if let Some(a) = advertisement {
         a.withdraw().await;
     }
     Ok(())
 }
 
-/// Streams a source for `seconds` and reports what came out.
-async fn check_video(virtual_size: Option<&str>, seconds: u64, dump: Option<&std::path::Path>) -> Result<()> {
-    use sill_host::capture::CaptureEvent;
-    use sill_host::screen::{Request, Target};
-    let target = match virtual_size {
-        None => Target::Monitor,
-        Some(s) => {
-            let (w, h) = s.split_once('x').context("--virtual-size is WIDTHxHEIGHT")?;
-            Target::Virtual { width: w.parse()?, height: h.parse()? }
+/// `sill-linux extension install|status`.
+async fn extension(action: ExtensionAction) -> Result<()> {
+    match action {
+        ExtensionAction::Install => {
+            match shell::install().await? {
+                shell::Installed::Running => println!("The extension is installed and running."),
+                shell::Installed::AfterLogin => println!(
+                    "The extension is installed and enabled. GNOME loads a new extension at the next login: log out and in once."
+                ),
+            }
+            Ok(())
         }
-    };
+        ExtensionAction::Status => {
+            let shell = shell::Shell::connect().await?;
+            let windows = shell.windows().await?;
+            println!("The extension runs. Windows, front to back:");
+            for w in windows {
+                let f = w.frame;
+                println!("  {:>10}  {}×{} at {},{}  {}  ({})", w.id, f.width, f.height, f.x, f.y, w.title, w.app_id);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// `sill-linux apps`: what a device's "All apps" shows.
+async fn list_apps(icons: Option<&std::path::Path>) -> Result<()> {
+    let started = std::time::Instant::now();
+    let apps = tokio::task::spawn_blocking(|| sill_host::apps::Places::from_env().apps()).await?;
+    for app in &apps.list {
+        let icon = if apps.icons.contains_key(&app.bundle_id) { " " } else { "-" };
+        println!("{icon} {}  ({})", app.name, app.bundle_id);
+    }
+    println!(
+        "{} apps, {} with icons (- has none), in {} ms.",
+        apps.list.len(),
+        apps.icons.len(),
+        started.elapsed().as_millis()
+    );
+    if let Some(dir) = icons {
+        std::fs::create_dir_all(dir)?;
+        for (id, png) in &apps.icons {
+            std::fs::write(dir.join(format!("{id}.png")), png)?;
+        }
+        println!("Icons in {}.", dir.display());
+    }
+    Ok(())
+}
+
+/// Streams a source for `seconds` and reports what came out.
+async fn check_video(target: sill_host::screen::Target, seconds: u64, dump: Option<&std::path::Path>) -> Result<()> {
+    use sill_host::capture::CaptureEvent;
+    use sill_host::screen::Request;
     let screen = GnomeScreen::new()?;
     let (tx, mut rx) = mpsc::channel(64);
     let started = std::time::Instant::now();
@@ -282,6 +378,7 @@ async fn check_video(virtual_size: Option<&str>, seconds: u64, dump: Option<&std
             Ok(None) | Err(_) => break,
         }
     }
+    let size = running.size();
     drop(running);
     tokio::time::sleep(Duration::from_millis(200)).await; // let the session stop
     let Some(first) = first else { anyhow::bail!("no frame in {seconds} s") };
@@ -293,8 +390,9 @@ async fn check_video(virtual_size: Option<&str>, seconds: u64, dump: Option<&std
         anyhow::bail!("the encoder did not answer a keyframe request");
     }
     println!(
-        "{frames} frames ({keyframes} keyframes, {} KB) in {seconds} s; first after {} ms. Video works.",
+        "{frames} frames ({keyframes} keyframes, {} KB) of {} in {seconds} s; first after {} ms. Video works.",
         bytes / 1000,
+        size.map_or_else(|| "an unknown size".to_owned(), |(w, h)| format!("{w}×{h}")),
         first.as_millis()
     );
     Ok(())
