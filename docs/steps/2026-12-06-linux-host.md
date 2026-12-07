@@ -551,3 +551,14 @@ extension never ran, and without it the host's desktop had no apps either.
   stops, until a look shows it gone (or 5 s pass: `VIRTUAL_GONE_WITHIN`). The fake screen in
   `the_desktop_steps_through_each_monitor_then_the_virtual_desktop` keeps `Meta-0` listed after
   the Virtual Desktop stops, as Mutter does.
+
+### 2026-12-07 — the top-bar menu: one width, and Sill's glyph
+- Opening Resolution widened the menu (220 → 261 px in the headless shell: its items' names are
+  the longest lines). The menu now has one width (21em; 322 px at 100 %) whatever it shows; a
+  longer line, such as a long window title in the status line, ends in an ellipsis.
+- The top-bar icon is Sill's own glyph, as Sill.app's menu bar draws it (`StatusGlyph.swift`): the
+  iMac with the iPad tilted in its screen, empty when idle, a dot with a device connected, a window
+  while streaming. Three symbolic SVGs in the extension's `icons/`, filled shapes only (GNOME
+  recolours symbolic icons by fill), Apache-2.0 as `design/AppIcon.svg` is.
+- Checked in a private headless shell with a probe extension that fills the menu, opens it and
+  the Resolution submenu, measures it and takes screenshots (not committed).

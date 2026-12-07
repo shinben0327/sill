@@ -591,7 +591,7 @@ export default class SillLinuxExtension extends Extension {
     enable() {
         this._service = new WindowService();
         // The host's top-bar icon and menu (indicator.js).
-        this._indicator = new SillIndicator();
+        this._indicator = new SillIndicator(GLib.build_filenamev([this.path, 'icons']));
         Main.panel.addToStatusArea(this.uuid, this._indicator);
     }
 

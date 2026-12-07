@@ -23,11 +23,23 @@ pub const EXTENSION_UUID: &str = "sill-linux@shinben0327.github.io";
 /// The interface version this host speaks (the extension's `Version` property).
 pub const EXTENSION_VERSION: u32 = 4;
 
-/// The extension's files, as `install` writes them.
-pub const EXTENSION_FILES: [(&str, &str); 3] = [
+/// The extension's files, as `install` writes them (paths inside its folder).
+pub const EXTENSION_FILES: [(&str, &str); 6] = [
     ("metadata.json", include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/metadata.json")),
     ("extension.js", include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/extension.js")),
     ("indicator.js", include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/indicator.js")),
+    (
+        "icons/sill-symbolic.svg",
+        include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/icons/sill-symbolic.svg"),
+    ),
+    (
+        "icons/sill-connected-symbolic.svg",
+        include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/icons/sill-connected-symbolic.svg"),
+    ),
+    (
+        "icons/sill-streaming-symbolic.svg",
+        include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/icons/sill-streaming-symbolic.svg"),
+    ),
 ];
 
 #[zbus::proxy(
@@ -272,6 +284,9 @@ pub fn write_extension(dir: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
     for (name, text) in EXTENSION_FILES {
         let path = folder.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).with_context(|| format!("making {}", parent.display()))?;
+        }
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(folder)
@@ -426,5 +441,27 @@ mod tests {
         assert_eq!(metadata["uuid"], EXTENSION_UUID, "the folder's name is the UUID");
         let js = std::fs::read_to_string(folder.join("extension.js")).unwrap();
         assert!(js.contains(&format!("const VERSION = {EXTENSION_VERSION};")), "the extension speaks our version");
+        assert!(folder.join("icons/sill-symbolic.svg").is_file(), "Sill's glyph");
+    }
+
+    #[test]
+    fn every_file_of_the_extension_is_installed() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gnome-extension").join(EXTENSION_UUID);
+        let mut on_disk = Vec::new();
+        let mut dirs = vec![source.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    on_disk.push(path.strip_prefix(&source).unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        on_disk.sort();
+        let mut listed: Vec<&str> = EXTENSION_FILES.iter().map(|(name, _)| *name).collect();
+        listed.sort_unstable();
+        assert_eq!(on_disk, listed, "EXTENSION_FILES lists the folder's files");
     }
 }

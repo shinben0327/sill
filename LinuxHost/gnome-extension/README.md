@@ -124,3 +124,9 @@ any later version (`LICENSE-GPL-2.0` here): `SPDX-License-Identifier: Apache-2.0
 GPL-2.0-or-later`. GNOME Shell is under GPL-2.0-or-later, and extensions.gnome.org distributes
 extensions under terms compatible with it; offering both keeps the extension usable there and
 under the same license as the host that installs it.
+
+The top-bar glyphs in `icons/` are Sill's own menu bar glyph (the Mac's `StatusGlyph`), drawn from
+the project's `design/AppIcon.svg`, so they stay under the Apache License 2.0 as that artwork is
+(`SPDX-License-Identifier: Apache-2.0` in each file). The Sill name and icon identify the Sill
+project this host serves; the Apache License grants no trademark rights (its section 6), and they
+are used here only to say what the host is for.

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0
+     Sill's menu bar glyph (Sources/SillMenuBar/StatusGlyph.swift), drawn from design/AppIcon.svg:
+     the iMac with the iPad tilted in its screen; the iPad shows the state. Filled shapes only, so
+     GNOME can recolour it as a symbolic icon. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="160.25 148.25 703.50 703.50">
+  <g fill="#bebebe" fill-rule="evenodd">
+    <path d="M236,232H788A60,60 0 0 1 848,292V628A60,60 0 0 1 788,688H236A60,60 0 0 1 176,628V292A60,60 0 0 1 236,232ZM236,282H788A10,10 0 0 1 798,292V628A10,10 0 0 1 788,638H236A10,10 0 0 1 226,628V292A10,10 0 0 1 236,282ZM480,686H544A0,0 0 0 1 544,686V736A0,0 0 0 1 544,736H480A0,0 0 0 1 480,736V686A0,0 0 0 1 480,686ZM392,728H632A20,20 0 0 1 652,748V748A20,20 0 0 1 632,768H392A20,20 0 0 1 372,748V748A20,20 0 0 1 392,728Z"/>
+    <g transform="translate(512 460) rotate(-5)">
+      <path d="M-156,-125H156A24,24 0 0 1 180,-101V101A24,24 0 0 1 156,125H-156A24,24 0 0 1 -180,101V-101A24,24 0 0 1 -156,-125ZM-140,-85H140A0,0 0 0 1 140,-85V85A0,0 0 0 1 140,85H-140A0,0 0 0 1 -140,85V-85A0,0 0 0 1 -140,-85Z"/>
+      <circle cx="0" cy="0" r="35"/>
+    </g>
+  </g>
+</svg>

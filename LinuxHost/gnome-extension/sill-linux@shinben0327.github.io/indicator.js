@@ -70,6 +70,9 @@ function plural(n, one, many) {
 }
 
 /** The status card's second line. */
+/** The menu's width: room for its longest fixed line, "Retina (the screen’s own pixels)" in a submenu. */
+const MENU_WIDTH = '21em';
+
 function statusLine(status) {
     if (!status)
         return 'Not running';
@@ -174,10 +177,17 @@ class PairDialog extends ModalDialog.ModalDialog {
 /** The top-bar icon and its menu. */
 export const SillIndicator = GObject.registerClass(
 class SillIndicator extends PanelMenu.Button {
-    _init() {
+    /** `iconDir`: the extension's `icons` folder, with Sill's glyph in each state. */
+    _init(iconDir) {
         super._init(0.5, 'Sill Linux host');
-        this._icon = new St.Icon({icon_name: 'phone-symbolic', style_class: 'system-status-icon'});
+        // Sill's own glyph, as Sill.app's menu bar item draws it (icons/, from design/AppIcon.svg).
+        this._glyphs = Object.fromEntries(['sill', 'sill-connected', 'sill-streaming'].map(name =>
+            [name, Gio.icon_new_for_string(GLib.build_filenamev([iconDir, `${name}-symbolic.svg`]))]));
+        this._icon = new St.Icon({gicon: this._glyphs.sill, style_class: 'system-status-icon'});
         this.add_child(this._icon);
+        // One width, whatever it shows: opening a submenu (Resolution's long names) or a long
+        // window title never widens it; longer lines end in an ellipsis.
+        this.menu.box.style = `width: ${MENU_WIDTH};`;
         this._status = null;
         this._dialog = null;
         this._build();
@@ -282,7 +292,8 @@ class SillIndicator extends PanelMenu.Button {
         this._start.visible = !status;
         this._running.actor.visible = Boolean(status);
         this._icon.opacity = status ? 255 : 128;
-        this._icon.icon_name = status?.connected.length ? 'phone-apple-iphone-symbolic' : 'phone-symbolic';
+        const glyph = !status?.connected.length ? 'sill' : status.streaming ? 'sill-streaming' : 'sill-connected';
+        this._icon.gicon = this._glyphs[glyph];
         if (status) {
             const mark = (item, on) => item.setOrnament(on ? PopupMenu.Ornament.CHECK : PopupMenu.Ornament.NONE);
             this._fpsItems.forEach((item, i) => mark(item, [60, 120][i] === status.maxFps));
