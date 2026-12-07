@@ -1,0 +1,27 @@
+[package]
+name = "sill-protocol"
+description = "Sill's wire protocol (framing, payloads, identities, pairing) in pure Rust, mirroring Sources/StreamProtocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.22"
+hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+unicode-segmentation = "1"
+x509-cert = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+hex = "0.4"
