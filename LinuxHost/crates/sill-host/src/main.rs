@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand};
 use sill_host::coordinator::{Coordinator, NoDesktop};
 use sill_host::discovery::{self, Advertisement};
 use sill_host::host::{Door, Host};
+use sill_host::screen::{GnomeScreen, NoScreen, Screen};
 use sill_host::store::Store;
 use sill_host::{control, door, ui};
 use sill_protocol::identity::base64url;
@@ -24,11 +25,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 #[derive(Parser)]
-#[command(
-    name = "sill-linux",
-    version,
-    about = "Serves the Sill iPhone and iPad app from this GNOME desktop"
-)]
+#[command(name = "sill-linux", version, about = "Serves the Sill iPhone and iPad app from this GNOME desktop")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -54,6 +51,19 @@ enum Command {
     },
     /// Show this host's name, Mac ID, key and files.
     Info,
+    /// Check that this desktop can be streamed: capture and encode for a few seconds.
+    CheckVideo {
+        /// Stream a virtual monitor of this size (`1180x820`) instead of the primary monitor.
+        #[arg(long, value_name = "WxH")]
+        virtual_size: Option<String>,
+        /// Seconds to run.
+        #[arg(long, default_value_t = 3)]
+        seconds: u64,
+        /// Write the stream as a device would rebuild it (kind 0 and kind 1 back to Annex B) to
+        /// this file, to play or check with any HEVC decoder.
+        #[arg(long, value_name = "FILE")]
+        dump: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(clap::Args, Default)]
@@ -75,18 +85,14 @@ struct RunArgs {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with_target(false)
         .init();
     let store = Store::open(match cli.state {
         Some(dir) => dir,
         None => Store::default_dir()?,
     })?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     runtime.block_on(async move {
         match cli.command.unwrap_or(Command::Run(RunArgs::default())) {
             Command::Run(args) => run(store, args).await,
@@ -119,9 +125,15 @@ fn main() -> Result<()> {
                     anyhow::bail!("no paired device is named or keyed \"{device}\"");
                 }
                 for d in gone {
-                    println!("Removed {}. (A running host serves it until its session ends; restart it to cut it off now.)", d.display_name());
+                    println!(
+                        "Removed {}. (A running host serves it until its session ends; restart it to cut it off now.)",
+                        d.display_name()
+                    );
                 }
                 Ok(())
+            }
+            Command::CheckVideo { virtual_size, seconds, dump } => {
+                check_video(virtual_size.as_deref(), seconds, dump.as_deref()).await
             }
             Command::Info => {
                 let host = Host::load(store.clone())?;
@@ -147,39 +159,30 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
     );
 
     let (events_tx, events_rx) = mpsc::channel(1024);
-    tokio::spawn(Coordinator::new(Arc::clone(&host), Box::new(NoDesktop)).run(events_rx));
+    let screen: Arc<dyn Screen> = match GnomeScreen::new() {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            tracing::warn!("no video: {e:#}");
+            Arc::new(NoScreen)
+        }
+    };
+    tokio::spawn(Coordinator::new(Arc::clone(&host), Box::new(NoDesktop), screen).run(events_rx));
     tokio::spawn(ui::run(Arc::clone(&host), !args.no_notify));
 
-    let home = TcpListener::bind(("::", args.port))
-        .await
-        .context("binding the home door")?;
+    let home = TcpListener::bind(("::", args.port)).await.context("binding the home door")?;
     let home_port = home.local_addr()?.port();
     tracing::info!(
         "home door on port {home_port}{}",
-        if config.require_pairing {
-            ", paired devices only"
-        } else {
-            ", open to any device"
-        }
+        if config.require_pairing { ", paired devices only" } else { ", open to any device" }
     );
-    tokio::spawn(door::serve(
-        Arc::clone(&host),
-        home,
-        Door::Home,
-        events_tx.clone(),
-    ));
+    tokio::spawn(door::serve(Arc::clone(&host), home, Door::Home, events_tx.clone()));
 
     if config.remote_access {
         match TcpListener::bind(("::", config.remote_port)).await {
             Ok(remote) => {
                 host.set_remote_port_listening(Some(config.remote_port));
                 tracing::info!("remote door on port {}", config.remote_port);
-                tokio::spawn(door::serve(
-                    Arc::clone(&host),
-                    remote,
-                    Door::Remote,
-                    events_tx.clone(),
-                ));
+                tokio::spawn(door::serve(Arc::clone(&host), remote, Door::Remote, events_tx.clone()));
             }
             Err(e) => tracing::warn!("remote door: port {} is not free: {e}", config.remote_port),
         }
@@ -218,7 +221,10 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
     if args.pair {
         host.open_pairing(None);
     } else if host.devices().is_empty() {
-        println!("No device is paired yet. In Sill on the iPhone or iPad, pick \"{}\", or run `sill-linux pair`.", host.name());
+        println!(
+            "No device is paired yet. In Sill on the iPhone or iPad, pick \"{}\", or run `sill-linux pair`.",
+            host.name()
+        );
     }
 
     shutdown_signal().await;
@@ -226,6 +232,71 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
     if let Some(a) = advertisement {
         a.withdraw().await;
     }
+    Ok(())
+}
+
+/// Streams a source for `seconds` and reports what came out.
+async fn check_video(virtual_size: Option<&str>, seconds: u64, dump: Option<&std::path::Path>) -> Result<()> {
+    use sill_host::capture::CaptureEvent;
+    use sill_host::screen::{Request, Target};
+    let target = match virtual_size {
+        None => Target::Monitor,
+        Some(s) => {
+            let (w, h) = s.split_once('x').context("--virtual-size is WIDTHxHEIGHT")?;
+            Target::Virtual { width: w.parse()?, height: h.parse()? }
+        }
+    };
+    let screen = GnomeScreen::new()?;
+    let (tx, mut rx) = mpsc::channel(64);
+    let started = std::time::Instant::now();
+    let running = screen.start(Request { target: target.clone(), bitrate: 15_000_000, fps: 60 }, tx).await?;
+    println!("Streaming {target:?} (started in {} ms; move a window to make frames).", started.elapsed().as_millis());
+    let (mut frames, mut keyframes, mut bytes, mut first) = (0u32, 0u32, 0usize, None);
+    let mut asked_keyframe = None; // frame count at the request, then whether one came
+    let mut answered = false;
+    let mut annex_b = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        match tokio::time::timeout_at(deadline, rx.recv()).await {
+            Ok(Some(CaptureEvent::Frame(unit))) => {
+                if first.is_none() {
+                    first = Some(started.elapsed());
+                    if unit.parameter_sets.is_none() {
+                        println!("warning: the first frame came without parameter sets");
+                    }
+                }
+                if dump.is_some() {
+                    annex_b.extend(sill_protocol::video::to_annex_b(&unit));
+                }
+                frames += 1;
+                keyframes += u32::from(unit.is_keyframe);
+                bytes += unit.frame.len();
+                answered |= asked_keyframe.is_some() && unit.is_keyframe;
+                if frames == 5 {
+                    // A device's keyframe request must be answered, or its picture stays broken.
+                    asked_keyframe = Some(frames);
+                    running.request_keyframe();
+                }
+            }
+            Ok(Some(CaptureEvent::Ended(why))) => anyhow::bail!("the stream ended: {why}"),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    drop(running);
+    tokio::time::sleep(Duration::from_millis(200)).await; // let the session stop
+    let Some(first) = first else { anyhow::bail!("no frame in {seconds} s") };
+    if let Some(path) = dump {
+        std::fs::write(path, &annex_b).with_context(|| format!("writing {}", path.display()))?;
+        println!("Wrote {} ({} KB of HEVC Annex B).", path.display(), annex_b.len() / 1000);
+    }
+    if asked_keyframe.is_some() && !answered {
+        anyhow::bail!("the encoder did not answer a keyframe request");
+    }
+    println!(
+        "{frames} frames ({keyframes} keyframes, {} KB) in {seconds} s; first after {} ms. Video works.",
+        bytes / 1000,
+        first.as_millis()
+    );
     Ok(())
 }
 

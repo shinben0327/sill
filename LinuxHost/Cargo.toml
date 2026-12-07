@@ -1,5 +1,5 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/sill-protocol", "crates/sill-host"]
 
 [workspace.package]

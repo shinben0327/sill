@@ -116,9 +116,7 @@ pub struct PairingWindow {
 
 impl Default for PairingWindow {
     fn default() -> Self {
-        PairingWindow {
-            state: Err(CloseReason::None),
-        }
+        PairingWindow { state: Err(CloseReason::None) }
     }
 }
 
@@ -199,15 +197,11 @@ impl PairingWindow {
             return Verdict::Closed(CloseReason::Expired);
         }
         if now < open.next_allowed_at {
-            return Verdict::Busy {
-                retry_after: open.next_allowed_at - now,
-            };
+            return Verdict::Busy { retry_after: open.next_allowed_at - now };
         }
         if let Some(&last) = open.last_attempt_by_source.get(source) {
             if now - last < SOURCE_SPACING {
-                return Verdict::Busy {
-                    retry_after: SOURCE_SPACING - (now - last),
-                };
+                return Verdict::Busy { retry_after: SOURCE_SPACING - (now - last) };
             }
         }
         let key: Option<Vec<u8>> = match method {
@@ -233,9 +227,7 @@ impl PairingWindow {
         }
         let step = (open.failures as usize - 1).min(SPACING.len() - 1);
         open.next_allowed_at = now + SPACING[step];
-        Verdict::Reject {
-            tries_left: MAX_FAILURES - open.failures,
-        }
+        Verdict::Reject { tries_left: MAX_FAILURES - open.failures }
     }
 }
 
@@ -278,21 +270,15 @@ impl AskLimits {
 
     /// Whether the key or the address is quiet now.
     pub fn quiet(&self, fingerprint: &Fingerprint, source: &str, now: f64) -> bool {
-        [
-            self.quiet_keys.get(fingerprint),
-            self.quiet_sources.get(&Self::quiet_key(source)),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|&at| now - at < Self::QUIET_FOR)
+        [self.quiet_keys.get(fingerprint), self.quiet_sources.get(&Self::quiet_key(source))]
+            .into_iter()
+            .flatten()
+            .any(|&at| now - at < Self::QUIET_FOR)
     }
 
     /// Device-opened windows within the span.
     pub fn recent_windows(&self, now: f64) -> usize {
-        self.opened_at
-            .iter()
-            .filter(|&&at| now - at < Self::SPAN)
-            .count()
+        self.opened_at.iter().filter(|&&at| now - at < Self::SPAN).count()
     }
 
     /// A device's ask opened a window.
@@ -303,10 +289,8 @@ impl AskLimits {
 
     /// A device-opened window was stopped or cancelled: keep its asker quiet.
     pub fn closed_unused(&mut self, fingerprint: Fingerprint, source: &str, now: f64) {
-        self.quiet_keys
-            .retain(|_, &mut at| now - at < Self::QUIET_FOR);
-        self.quiet_sources
-            .retain(|_, &mut at| now - at < Self::QUIET_FOR);
+        self.quiet_keys.retain(|_, &mut at| now - at < Self::QUIET_FOR);
+        self.quiet_sources.retain(|_, &mut at| now - at < Self::QUIET_FOR);
         self.quiet_keys.insert(fingerprint, now);
         self.quiet_sources.insert(Self::quiet_key(source), now);
     }
@@ -389,16 +373,8 @@ mod tests {
     fn qr_proof_pairs_once() {
         let mut w = open_window(0.0);
         let verdict = w.try_proof("qr", &good_qr_proof(), &DEVICE, &HOST, "a", 1.0);
-        assert_eq!(
-            verdict,
-            Verdict::Accept {
-                host_proof: proof::host_proof(&[0x22; 16], &HOST, &DEVICE)
-            }
-        );
-        assert_eq!(
-            w.try_proof("qr", &good_qr_proof(), &DEVICE, &HOST, "a", 10.0),
-            Verdict::Closed(CloseReason::Used)
-        );
+        assert_eq!(verdict, Verdict::Accept { host_proof: proof::host_proof(&[0x22; 16], &HOST, &DEVICE) });
+        assert_eq!(w.try_proof("qr", &good_qr_proof(), &DEVICE, &HOST, "a", 10.0), Verdict::Closed(CloseReason::Used));
     }
 
     #[test]
@@ -406,20 +382,11 @@ mod tests {
         let mut w = open_window(0.0);
         let key = proof::code_key("482913557208", &HOST).unwrap();
         let p = proof::device_proof(&key, &DEVICE, &HOST);
-        assert_eq!(
-            w.try_proof("code", &p, &DEVICE, &HOST, "a", 1.0),
-            Verdict::Busy { retry_after: 1.0 }
-        );
+        assert_eq!(w.try_proof("code", &p, &DEVICE, &HOST, "a", 1.0), Verdict::Busy { retry_after: 1.0 });
         w.set_code_key([9; 32], "000000000000");
-        assert!(
-            w.current().unwrap().code_key.is_none(),
-            "a key for another code is ignored"
-        );
+        assert!(w.current().unwrap().code_key.is_none(), "a key for another code is ignored");
         w.set_code_key(key, "482913557208");
-        assert!(matches!(
-            w.try_proof("code", &p, &DEVICE, &HOST, "a", 2.0),
-            Verdict::Accept { .. }
-        ));
+        assert!(matches!(w.try_proof("code", &p, &DEVICE, &HOST, "a", 2.0), Verdict::Accept { .. }));
     }
 
     #[test]
@@ -430,20 +397,11 @@ mod tests {
         for (i, wait) in [1.0, 2.0, 4.0, 8.0].iter().enumerate() {
             let source = format!("s{i}");
             let left = MAX_FAILURES - 1 - u32::try_from(i).unwrap();
-            assert_eq!(
-                w.try_proof("qr", &bad, &DEVICE, &HOST, &source, now),
-                Verdict::Reject { tries_left: left }
-            );
-            assert!(matches!(
-                w.try_proof("qr", &bad, &DEVICE, &HOST, "other", now + wait - 0.5),
-                Verdict::Busy { .. }
-            ));
+            assert_eq!(w.try_proof("qr", &bad, &DEVICE, &HOST, &source, now), Verdict::Reject { tries_left: left });
+            assert!(matches!(w.try_proof("qr", &bad, &DEVICE, &HOST, "other", now + wait - 0.5), Verdict::Busy { .. }));
             now += wait;
         }
-        assert_eq!(
-            w.try_proof("qr", &bad, &DEVICE, &HOST, "s9", now),
-            Verdict::Closed(CloseReason::Stopped)
-        );
+        assert_eq!(w.try_proof("qr", &bad, &DEVICE, &HOST, "s9", now), Verdict::Closed(CloseReason::Stopped));
         assert_eq!(closed_reason(CloseReason::Stopped, true), "stopped");
         assert_eq!(closed_reason(CloseReason::Stopped, false), "closed");
     }
@@ -458,20 +416,14 @@ mod tests {
         assert!(
             matches!(w.try_proof("qr", &good_qr_proof(), &DEVICE, &HOST, "a", 3.0), Verdict::Busy { retry_after } if (retry_after - 2.0).abs() < 1e-9)
         );
-        assert!(matches!(
-            w.try_proof("qr", &good_qr_proof(), &DEVICE, &HOST, "a", 5.0),
-            Verdict::Accept { .. }
-        ));
+        assert!(matches!(w.try_proof("qr", &good_qr_proof(), &DEVICE, &HOST, "a", 5.0), Verdict::Accept { .. }));
     }
 
     #[test]
     fn a_relay_key_does_not_pair() {
         let mut w = open_window(0.0);
         let relay: Fingerprint = [7; 32];
-        assert_eq!(
-            w.try_proof("qr", &good_qr_proof(), &DEVICE, &relay, "a", 0.0),
-            Verdict::Reject { tries_left: 4 }
-        );
+        assert_eq!(w.try_proof("qr", &good_qr_proof(), &DEVICE, &relay, "a", 0.0), Verdict::Reject { tries_left: 4 });
     }
 
     #[test]
@@ -488,42 +440,20 @@ mod tests {
     #[test]
     fn ask_rule_and_limits() {
         let mut limits = AskLimits::default();
-        let unlocked = AskFacts {
-            unlocked: true,
-            ..AskFacts::default()
-        };
+        let unlocked = AskFacts { unlocked: true, ..AskFacts::default() };
         assert_eq!(ask(AskFacts::default()), Ask::Locked);
         assert_eq!(
-            ask(AskFacts {
-                window_open: true,
-                recent_device_windows: 9,
-                ..unlocked
-            }),
+            ask(AskFacts { window_open: true, recent_device_windows: 9, ..unlocked }),
             Ask::Shown { opened: false }
         );
-        assert_eq!(
-            ask(AskFacts {
-                from_this_host: true,
-                ..unlocked
-            }),
-            Ask::OpenOnHost("this host")
-        );
-        assert_eq!(
-            ask(AskFacts {
-                quiet: true,
-                ..unlocked
-            }),
-            Ask::OpenOnHost("quiet")
-        );
+        assert_eq!(ask(AskFacts { from_this_host: true, ..unlocked }), Ask::OpenOnHost("this host"));
+        assert_eq!(ask(AskFacts { quiet: true, ..unlocked }), Ask::OpenOnHost("quiet"));
         assert_eq!(ask(unlocked), Ask::Shown { opened: true });
         for t in [0.0, 1.0, 2.0] {
             limits.opened(t);
         }
         assert_eq!(
-            ask(AskFacts {
-                recent_device_windows: limits.recent_windows(3.0),
-                ..unlocked
-            }),
+            ask(AskFacts { recent_device_windows: limits.recent_windows(3.0), ..unlocked }),
             Ask::OpenOnHost("often")
         );
         assert_eq!(limits.recent_windows(600.5), 2);

@@ -29,11 +29,7 @@ pub mod base64url {
     /// Decodes canonical base64url only: no padding, no `+` or `/`, no impossible length, and no
     /// non-zero trailing bits (the text must be exactly what [`encode`] would write).
     pub fn decode(text: &str) -> Option<Vec<u8>> {
-        if !text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            || text.len() % 4 == 1
-        {
+        if !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') || text.len() % 4 == 1 {
             return None;
         }
         let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
@@ -53,11 +49,7 @@ mod der {
             #[allow(clippy::cast_possible_truncation)]
             return vec![n as u8];
         }
-        let bytes: Vec<u8> = n
-            .to_be_bytes()
-            .into_iter()
-            .skip_while(|&b| b == 0)
-            .collect();
+        let bytes: Vec<u8> = n.to_be_bytes().into_iter().skip_while(|&b| b == 0).collect();
         #[allow(clippy::cast_possible_truncation)]
         let mut out = vec![0x80 | bytes.len() as u8];
         out.extend(bytes);
@@ -88,11 +80,7 @@ mod der {
     }
 
     pub fn integer(raw: &[u8]) -> Vec<u8> {
-        let mut b: Vec<u8> = if raw.is_empty() {
-            vec![0]
-        } else {
-            raw.to_vec()
-        };
+        let mut b: Vec<u8> = if raw.is_empty() { vec![0] } else { raw.to_vec() };
         while b.len() > 1 && b[0] == 0 && b[1] & 0x80 == 0 {
             b.remove(0);
         }
@@ -174,9 +162,7 @@ pub struct Identity {
 
 impl std::fmt::Debug for Identity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Identity")
-            .field("mac_id", &self.mac_id())
-            .finish_non_exhaustive()
+        f.debug_struct("Identity").field("mac_id", &self.mac_id()).finish_non_exhaustive()
     }
 }
 
@@ -189,34 +175,21 @@ impl Identity {
     /// The identity for an existing key.
     pub fn from_signing_key(key: SigningKey) -> Identity {
         let encoded = VerifyingKey::from(&key).to_encoded_point(false);
-        let point: [u8; 65] = encoded
-            .as_bytes()
-            .try_into()
-            .expect("an uncompressed P-256 point is 65 bytes");
+        let point: [u8; 65] = encoded.as_bytes().try_into().expect("an uncompressed P-256 point is 65 bytes");
         let fingerprint = fingerprint_of_point(&point);
-        Identity {
-            key,
-            point,
-            fingerprint,
-        }
+        Identity { key, point, fingerprint }
     }
 
     /// Loads a PKCS#8 DER private key.
     pub fn from_pkcs8_der(der: &[u8]) -> Option<Identity> {
         use p256::pkcs8::DecodePrivateKey as _;
-        SigningKey::from_pkcs8_der(der)
-            .ok()
-            .map(Identity::from_signing_key)
+        SigningKey::from_pkcs8_der(der).ok().map(Identity::from_signing_key)
     }
 
     /// The private key as PKCS#8 DER, for storage (keep it 0600).
     pub fn to_pkcs8_der(&self) -> Vec<u8> {
         use p256::pkcs8::EncodePrivateKey as _;
-        self.key
-            .to_pkcs8_der()
-            .expect("a P-256 key encodes as PKCS#8")
-            .as_bytes()
-            .to_vec()
+        self.key.to_pkcs8_der().expect("a P-256 key encodes as PKCS#8").as_bytes().to_vec()
     }
 
     /// The uncompressed public point (65 bytes, X9.63).
@@ -260,10 +233,7 @@ impl Identity {
             &der::tlv(0x0C, hex.as_bytes()),
         ])])]);
         let algorithm = der::sequence(&[&der::oid(der::ECDSA_WITH_SHA256)]);
-        let validity = der::sequence(&[
-            &der::tlv(0x17, b"260101000000Z"),
-            &der::tlv(0x18, b"99991231235959Z"),
-        ]);
+        let validity = der::sequence(&[&der::tlv(0x17, b"260101000000Z"), &der::tlv(0x18, b"99991231235959Z")]);
         let tbs = der::sequence(&[
             &der::tlv(0xA0, &der::integer(&[2])), // [0] EXPLICIT version: v3
             &der::integer(&serial),
@@ -450,9 +420,6 @@ mod tests {
         let other = Identity::generate();
         let mut wrong_id = info;
         wrong_id.mac_id = other.mac_id();
-        assert!(
-            SignedMacInfo::sign(&wrong_id, &id).verified().is_none(),
-            "macID must be the signer's"
-        );
+        assert!(SignedMacInfo::sign(&wrong_id, &id).verified().is_none(), "macID must be the signer's");
     }
 }

@@ -17,9 +17,7 @@ use tokio::sync::broadcast;
 
 use crate::config::Config;
 use crate::origin::Origin;
-use crate::pairing::{
-    self, Ask, AskFacts, AskLimits, CloseReason, DeviceAsk, PairingWindow, Verdict,
-};
+use crate::pairing::{self, Ask, AskFacts, AskLimits, CloseReason, DeviceAsk, PairingWindow, Verdict};
 use crate::store::{PairedDevice, Store};
 
 /// Which listener a connection came in on (`DoorPolicy.Door`).
@@ -85,9 +83,7 @@ pub struct Host {
 
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Host")
-            .field("identity", &self.identity)
-            .finish_non_exhaustive()
+        f.debug_struct("Host").field("identity", &self.identity).finish_non_exhaustive()
     }
 }
 
@@ -180,10 +176,7 @@ impl Host {
 
     /// The paired device with this key.
     pub fn paired_device(&self, fingerprint: &Fingerprint) -> Option<PairedDevice> {
-        lock(&self.devices)
-            .iter()
-            .find(|d| d.fingerprint_bytes().as_ref() == Some(fingerprint))
-            .cloned()
+        lock(&self.devices).iter().find(|d| d.fingerprint_bytes().as_ref() == Some(fingerprint)).cloned()
     }
 
     /// Whether this key is paired.
@@ -194,10 +187,8 @@ impl Host {
     /// Removes a paired device by fingerprint (base64url) or by name; the removed ones.
     pub fn remove_devices(&self, which: &str) -> Result<Vec<PairedDevice>> {
         let mut devices = lock(&self.devices);
-        let (gone, kept): (Vec<_>, Vec<_>) = devices
-            .iter()
-            .cloned()
-            .partition(|d| d.fingerprint == which || d.name == which);
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            devices.iter().cloned().partition(|d| d.fingerprint == which || d.name == which);
         if !gone.is_empty() {
             self.store.save_paired_devices(&kept)?;
             *devices = kept;
@@ -230,10 +221,7 @@ impl Host {
         } else if alpn == sill_protocol::ALPN_PAIRING {
             match door {
                 Door::Home => true,
-                Door::Remote => lock(&self.pairing)
-                    .window
-                    .current()
-                    .is_some_and(|w| w.for_remote),
+                Door::Remote => lock(&self.pairing).window.current().is_some_and(|w| w.for_remote),
             }
         } else {
             false
@@ -243,10 +231,7 @@ impl Host {
     // MARK: Kind 18
 
     /// The signed host info for kind 18, issued now.
-    pub fn signed_mac_info(
-        &self,
-        addresses: Vec<sill_protocol::identity::MacAddress>,
-    ) -> SignedMacInfo {
+    pub fn signed_mac_info(&self, addresses: Vec<sill_protocol::identity::MacAddress>) -> SignedMacInfo {
         let config = self.config();
         let port = lock(&self.remote_port_listening).unwrap_or(config.remote_port);
         let info = MacInfo {
@@ -298,21 +283,11 @@ impl Host {
         let config = lock(&self.config);
         let port = lock(&self.remote_port_listening).unwrap_or(config.remote_port);
         let addresses = if w.for_remote && config.remote_access {
-            crate::origin::Interfaces::read()
-                .vpn_addresses()
-                .iter()
-                .map(|a| address_text(a.ip))
-                .collect()
+            crate::origin::Interfaces::read().vpn_addresses().iter().map(|a| address_text(a.ip)).collect()
         } else {
             Vec::new()
         };
-        let link = PairLink::new(
-            *self.identity.fingerprint(),
-            w.secret,
-            &config.display_name(),
-            port,
-            addresses,
-        );
+        let link = PairLink::new(*self.identity.fingerprint(), w.secret, &config.display_name(), port, addresses);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let seconds_left = (w.expires_at - self.now()).max(0.0) as u64;
         self.emit(HostEvent::PairingOffer {
@@ -360,11 +335,7 @@ impl Host {
         origin: Origin,
         from_this_host: bool,
     ) -> PairResult {
-        let closed = || PairResult {
-            ok: false,
-            reason: Some(pair_reason::CLOSED.into()),
-            ..PairResult::default()
-        };
+        let closed = || PairResult { ok: false, reason: Some(pair_reason::CLOSED.into()), ..PairResult::default() };
         if request.v != 1 {
             return closed();
         }
@@ -390,10 +361,7 @@ impl Host {
         let was_open = p.window.is_open();
         let asker = p.window.current().and_then(|w| w.by_device.clone());
         let proof_bytes = base64url::decode(&request.proof).unwrap_or_default();
-        match p
-            .window
-            .try_proof(&request.method, &proof_bytes, device, &host_fp, &from, now)
-        {
+        match p.window.try_proof(&request.method, &proof_bytes, device, &host_fp, &from, now) {
             Verdict::Accept { host_proof } => {
                 drop(p);
                 self.complete_pairing(request, device, origin, &host_proof)
@@ -443,11 +411,7 @@ impl Host {
         host_proof: &[u8; 32],
     ) -> PairResult {
         let name = text::label(&request.name, text::LABEL_LIMIT);
-        let model = request
-            .model
-            .as_deref()
-            .map(|m| text::label(m, text::LABEL_LIMIT))
-            .filter(|m| !m.is_empty());
+        let model = request.model.as_deref().map(|m| text::label(m, text::LABEL_LIMIT)).filter(|m| !m.is_empty());
         let record = PairedDevice {
             fingerprint: base64url::encode(device),
             name: name.clone(),
@@ -458,25 +422,11 @@ impl Host {
         };
         if let Err(e) = self.save_paired(record.clone()) {
             tracing::error!("pairing {name}: could not save the paired devices: {e:#}");
-            return PairResult {
-                ok: false,
-                reason: Some(pair_reason::OPEN_ON_MAC.into()),
-                ..PairResult::default()
-            };
+            return PairResult { ok: false, reason: Some(pair_reason::OPEN_ON_MAC.into()), ..PairResult::default() };
         }
-        let how = if request.method == pair_method::QR {
-            "the QR code"
-        } else {
-            "the code"
-        };
-        tracing::info!(
-            "paired {} {} with {how}",
-            record.display_name(),
-            origin.words()
-        );
-        self.emit(HostEvent::Paired {
-            name: record.display_name().to_owned(),
-        });
+        let how = if request.method == pair_method::QR { "the QR code" } else { "the code" };
+        tracing::info!("paired {} {} with {how}", record.display_name(), origin.words());
+        self.emit(HostEvent::Paired { name: record.display_name().to_owned() });
         self.emit(HostEvent::PairingClosed(CloseReason::Used));
         PairResult {
             ok: true,
@@ -490,11 +440,8 @@ impl Host {
 
     fn save_paired(&self, device: PairedDevice) -> Result<()> {
         let mut devices = lock(&self.devices);
-        let mut next: Vec<PairedDevice> = devices
-            .iter()
-            .filter(|d| d.fingerprint != device.fingerprint)
-            .cloned()
-            .collect();
+        let mut next: Vec<PairedDevice> =
+            devices.iter().filter(|d| d.fingerprint != device.fingerprint).cloned().collect();
         next.push(device);
         self.store.save_paired_devices(&next)?;
         *devices = next;
@@ -503,12 +450,10 @@ impl Host {
 
     fn withdraw(&self, device: &Fingerprint) {
         let mut p = lock(&self.pairing);
-        let mine = p.window.current().is_some_and(|w| {
-            !w.for_remote
-                && w.by_device
-                    .as_ref()
-                    .is_some_and(|a| &a.fingerprint == device)
-        });
+        let mine = p
+            .window
+            .current()
+            .is_some_and(|w| !w.for_remote && w.by_device.as_ref().is_some_and(|a| &a.fingerprint == device));
         if mine {
             p.window.close(CloseReason::Withdrawn);
             drop(p);
@@ -544,28 +489,15 @@ impl Host {
                 recent_device_windows: p.limits.recent_windows(now),
             })
         };
-        tracing::info!(
-            "pairing: {name} {} asks to pair: {verdict:?}",
-            origin.words()
-        );
+        tracing::info!("pairing: {name} {} asks to pair: {verdict:?}", origin.words());
         match verdict {
             Ask::Shown { opened: true } => {
-                self.open_pairing(Some((
-                    DeviceAsk {
-                        fingerprint: *device,
-                        source: display.to_owned(),
-                    },
-                    name,
-                )));
+                self.open_pairing(Some((DeviceAsk { fingerprint: *device, source: display.to_owned() }, name)));
             }
             Ask::Shown { opened: false } => self.offer(),
             Ask::OpenOnHost(_) | Ask::Locked => {}
         }
-        PairResult {
-            ok: false,
-            reason: Some(pairing::ask_reason(&verdict).into()),
-            ..PairResult::default()
-        }
+        PairResult { ok: false, reason: Some(pairing::ask_reason(&verdict).into()), ..PairResult::default() }
     }
 
     /// Handles kind 21 from a session (an unpaired device at an open home door asks to pair).
@@ -585,13 +517,7 @@ impl Host {
             model: None,
             cable: None,
         };
-        let _ = self.ask(
-            &request,
-            device,
-            &source.to_string(),
-            origin,
-            from_this_host,
-        );
+        let _ = self.ask(&request, device, &source.to_string(), origin, from_this_host);
     }
 }
 
@@ -616,15 +542,9 @@ mod tests {
         let (_t, host) = host();
         let device = Identity::generate();
         let fp = *device.fingerprint();
-        assert!(
-            !host.trusts(Door::Home, sill_protocol::ALPN_SESSION, &fp),
-            "pairing required by default"
-        );
+        assert!(!host.trusts(Door::Home, sill_protocol::ALPN_SESSION, &fp), "pairing required by default");
         assert!(host.trusts(Door::Home, sill_protocol::ALPN_PAIRING, &fp));
-        assert!(
-            !host.trusts(Door::Remote, sill_protocol::ALPN_PAIRING, &fp),
-            "no window"
-        );
+        assert!(!host.trusts(Door::Remote, sill_protocol::ALPN_PAIRING, &fp), "no window");
         assert!(!host.trusts(Door::Home, b"http/1.1", &fp));
         host.update_config(|c| c.require_pairing = false).unwrap();
         assert!(host.trusts(Door::Home, sill_protocol::ALPN_SESSION, &fp));
@@ -637,9 +557,7 @@ mod tests {
         let host_fp = *host.identity().fingerprint();
         let mut events = host.subscribe();
         let code = host.open_pairing(None);
-        let HostEvent::PairingOffer { url, .. } = events.recv().await.unwrap() else {
-            panic!()
-        };
+        let HostEvent::PairingOffer { url, .. } = events.recv().await.unwrap() else { panic!() };
         let secret_text = url.split("&s=").nth(1).unwrap().split('&').next().unwrap();
         let secret = base64url::decode(secret_text).unwrap();
         let device = Identity::generate();
@@ -663,21 +581,9 @@ mod tests {
         );
         assert!(result.ok);
         let host_proof = base64url::decode(result.proof.as_deref().unwrap()).unwrap();
-        assert!(proof::is_valid_host_proof(
-            &host_proof,
-            &secret,
-            &host_fp,
-            device.fingerprint()
-        ));
-        assert_eq!(
-            host.paired_device(device.fingerprint()).unwrap().name,
-            "Test iPhone"
-        );
-        assert!(host.trusts(
-            Door::Home,
-            sill_protocol::ALPN_SESSION,
-            device.fingerprint()
-        ));
+        assert!(proof::is_valid_host_proof(&host_proof, &secret, &host_fp, device.fingerprint()));
+        assert_eq!(host.paired_device(device.fingerprint()).unwrap().name, "Test iPhone");
+        assert!(host.trusts(Door::Home, sill_protocol::ALPN_SESSION, device.fingerprint()));
 
         // A second device types the code of a fresh window.
         let code2 = host.open_pairing(None);
@@ -685,14 +591,8 @@ mod tests {
         let other = Identity::generate();
         let key = proof::code_key(&code2, &host_fp).unwrap();
         let typed = proof::device_proof(&key, other.fingerprint(), &host_fp);
-        let mut result = host.answer_pair_request(
-            Door::Home,
-            &request("code", &typed),
-            other.fingerprint(),
-            ip,
-            Origin::Lan,
-            false,
-        );
+        let mut result =
+            host.answer_pair_request(Door::Home, &request("code", &typed), other.fingerprint(), ip, Origin::Lan, false);
         for _ in 0..50 {
             if result.reason.as_deref() != Some("busy") {
                 break;
@@ -709,12 +609,7 @@ mod tests {
         }
         assert!(result.ok, "{result:?}");
         assert_eq!(host.devices().len(), 2);
-        assert_eq!(
-            host.remove_devices(&base64url::encode(other.fingerprint()))
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(host.remove_devices(&base64url::encode(other.fingerprint())).unwrap().len(), 1);
         assert!(!host.is_paired(other.fingerprint()));
     }
 
@@ -731,48 +626,16 @@ mod tests {
             model: None,
             cable: None,
         };
-        let r = host.answer_pair_request(
-            Door::Home,
-            &ask,
-            device.fingerprint(),
-            ip,
-            Origin::Lan,
-            false,
-        );
+        let r = host.answer_pair_request(Door::Home, &ask, device.fingerprint(), ip, Origin::Lan, false);
         assert_eq!(r.reason.as_deref(), Some("shown"));
-        let r = host.answer_pair_request(
-            Door::Remote,
-            &ask,
-            device.fingerprint(),
-            ip,
-            Origin::Vpn,
-            false,
-        );
-        assert_eq!(
-            r.reason.as_deref(),
-            Some("closed"),
-            "never at the remote door"
-        );
+        let r = host.answer_pair_request(Door::Remote, &ask, device.fingerprint(), ip, Origin::Vpn, false);
+        assert_eq!(r.reason.as_deref(), Some("closed"), "never at the remote door");
         assert!(
-            !host.trusts(
-                Door::Remote,
-                sill_protocol::ALPN_PAIRING,
-                device.fingerprint()
-            ),
+            !host.trusts(Door::Remote, sill_protocol::ALPN_PAIRING, device.fingerprint()),
             "a device's window is home only"
         );
-        let cancel = PairRequest {
-            method: "cancel".into(),
-            ..ask.clone()
-        };
-        let r = host.answer_pair_request(
-            Door::Home,
-            &cancel,
-            device.fingerprint(),
-            ip,
-            Origin::Lan,
-            false,
-        );
+        let cancel = PairRequest { method: "cancel".into(), ..ask.clone() };
+        let r = host.answer_pair_request(Door::Home, &cancel, device.fingerprint(), ip, Origin::Lan, false);
         assert_eq!(r.reason.as_deref(), Some("closed"));
         let from_here = host.answer_pair_request(
             Door::Home,
@@ -785,16 +648,9 @@ mod tests {
         assert_eq!(from_here.reason.as_deref(), Some("openOnMac"));
         let future = PairRequest { v: 2, ..ask };
         assert_eq!(
-            host.answer_pair_request(
-                Door::Home,
-                &future,
-                device.fingerprint(),
-                ip,
-                Origin::Lan,
-                false
-            )
-            .reason
-            .as_deref(),
+            host.answer_pair_request(Door::Home, &future, device.fingerprint(), ip, Origin::Lan, false)
+                .reason
+                .as_deref(),
             Some("closed")
         );
     }

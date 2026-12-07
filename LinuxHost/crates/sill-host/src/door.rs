@@ -39,12 +39,7 @@ pub const MAX_PENDING: usize = 32;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
 /// Accepts connections on `listener` forever.
-pub async fn serve(
-    host: Arc<Host>,
-    listener: TcpListener,
-    door: Door,
-    events: mpsc::Sender<Event>,
-) {
+pub async fn serve(host: Arc<Host>, listener: TcpListener, door: Door, events: mpsc::Sender<Event>) {
     let pending = Arc::new(Semaphore::new(MAX_PENDING));
     loop {
         let (tcp, peer) = match listener.accept().await {
@@ -56,9 +51,7 @@ pub async fn serve(
             }
         };
         let Ok(permit) = Arc::clone(&pending).try_acquire_owned() else {
-            tracing::debug!(
-                "{door:?} door: too many connections in their handshake; dropped {peer}"
-            );
+            tracing::debug!("{door:?} door: too many connections in their handshake; dropped {peer}");
             continue;
         };
         let host = Arc::clone(&host);
@@ -108,58 +101,37 @@ async fn admit(host: &Arc<Host>, tcp: TcpStream, peer: SocketAddr, door: Door) -
     let from_this_host = origin::is_this_host(peer.ip(), &interfaces);
 
     let handshake = async {
-        let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp)
-            .await
-            .context("ClientHello")?;
-        let offered: Vec<Vec<u8>> = start
-            .client_hello()
-            .alpn()
-            .map(|a| a.map(<[u8]>::to_vec).collect())
-            .unwrap_or_default();
+        let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp).await.context("ClientHello")?;
+        let offered: Vec<Vec<u8>> =
+            start.client_hello().alpn().map(|a| a.map(<[u8]>::to_vec).collect()).unwrap_or_default();
         let alpn = offered
             .into_iter()
-            .find(|p| {
-                p.as_slice() == sill_protocol::ALPN_SESSION
-                    || p.as_slice() == sill_protocol::ALPN_PAIRING
-            })
+            .find(|p| p.as_slice() == sill_protocol::ALPN_SESSION || p.as_slice() == sill_protocol::ALPN_PAIRING)
             .ok_or_else(|| anyhow!("no Sill application protocol offered"))?;
         let trust_host = Arc::clone(host);
         let trust_alpn = alpn.clone();
         let trust: tls::TrustFn = Arc::new(move |fp| trust_host.trusts(door, &trust_alpn, fp));
         let config = tls::server_config(host.identity(), &alpn, trust)?;
-        let stream = start
-            .into_stream(Arc::new(config))
-            .await
-            .context("handshake")?;
+        let stream = start.into_stream(Arc::new(config)).await.context("handshake")?;
         Ok::<_, anyhow::Error>((stream, alpn))
     };
-    let (mut stream, alpn) = tokio::time::timeout(HANDSHAKE_DEADLINE, handshake)
-        .await
-        .map_err(|_| anyhow!("handshake timed out"))??;
-    let fingerprint = tls::peer_fingerprint(stream.get_ref().1.peer_certificates())
-        .ok_or_else(|| anyhow!("no peer key"))?;
+    let (mut stream, alpn) =
+        tokio::time::timeout(HANDSHAKE_DEADLINE, handshake).await.map_err(|_| anyhow!("handshake timed out"))??;
+    let fingerprint =
+        tls::peer_fingerprint(stream.get_ref().1.peer_certificates()).ok_or_else(|| anyhow!("no peer key"))?;
 
     if alpn == sill_protocol::ALPN_PAIRING {
-        let request = tokio::time::timeout(
-            PAIRING_DEADLINE,
-            read_one(&mut stream, caps::MAX_PAIRING_PAYLOAD),
-        )
-        .await
-        .map_err(|_| anyhow!("no pairing request in time"))??;
+        let request = tokio::time::timeout(PAIRING_DEADLINE, read_one(&mut stream, caps::MAX_PAIRING_PAYLOAD))
+            .await
+            .map_err(|_| anyhow!("no pairing request in time"))??;
         if request.kind != Kind::PairRequest {
             bail!("a pairing connection sent kind {:?} first", request.kind);
         }
         let Some(pair) = messages::decode::<PairRequest>(&request.payload) else {
             bail!("a pairing request that does not parse")
         };
-        let result = host.answer_pair_request(
-            door,
-            &pair,
-            &fingerprint,
-            origin::unmapped(peer.ip()),
-            origin,
-            from_this_host,
-        );
+        let result =
+            host.answer_pair_request(door, &pair, &fingerprint, origin::unmapped(peer.ip()), origin, from_this_host);
         let reply = Message::new(Kind::PairResult, messages::encode(&result)).to_bytes()?;
         stream.write_all(&reply).await?;
         stream.flush().await?;
@@ -184,10 +156,7 @@ async fn admit(host: &Arc<Host>, tcp: TcpStream, peer: SocketAddr, door: Door) -
 }
 
 /// Reads exactly one message.
-pub async fn read_one<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: &mut S,
-    cap: usize,
-) -> Result<Message> {
+pub async fn read_one<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, cap: usize) -> Result<Message> {
     let mut reader = MessageReader::new(cap);
     let mut buffer = [0u8; 4096];
     loop {

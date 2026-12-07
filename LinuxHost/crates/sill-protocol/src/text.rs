@@ -63,11 +63,7 @@ mod tests {
         assert_eq!(label("abcdef", 3), "abc");
         assert_eq!(label("ab cd", 3), "ab");
         let accented = "e\u{301}";
-        assert_eq!(
-            label(&accented.repeat(3), 2),
-            accented.repeat(2),
-            "a letter keeps its combining mark"
-        );
+        assert_eq!(label(&accented.repeat(3), 2), accented.repeat(2), "a letter keeps its combining mark");
         // As in Swift, U+200D ZERO WIDTH JOINER is a format character and is dropped, so a joined
         // emoji family falls apart into its members.
         assert_eq!(label("👨\u{200D}👩", 64), "👨👩");

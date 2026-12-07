@@ -6,6 +6,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sill_protocol::messages::StreamSettings;
 
+use crate::keys::CommandKey;
 use crate::store::Store;
 
 /// `config.toml`.
@@ -24,6 +25,16 @@ pub struct Config {
     pub internet: bool,
     /// The stream settings.
     pub stream: Stream,
+    /// How a device's keys land.
+    pub input: Input,
+}
+
+/// `[input]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Input {
+    /// What a device's ⌘ is: `"control"` (⌘C copies, the default) or `"super"`.
+    pub command_key: CommandKey,
 }
 
 /// The stream settings as stored (`StreamSettings` on the wire).
@@ -53,6 +64,7 @@ impl Default for Config {
             remote_port: sill_protocol::DEFAULT_REMOTE_PORT,
             internet: false,
             stream: Stream::default(),
+            input: Input::default(),
         }
     }
 }
@@ -110,9 +122,7 @@ impl Config {
     pub fn load(store: &Store) -> Result<Config> {
         let path = store.path("config.toml");
         match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
-            }
+            Ok(text) => toml::from_str(&text).with_context(|| format!("parsing {}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -120,10 +130,7 @@ impl Config {
 
     /// Saves `config.toml`.
     pub fn save(&self, store: &Store) -> Result<()> {
-        let text = format!(
-            "# sill-linux settings (LinuxHost/README.md)\n{}",
-            toml::to_string_pretty(self)?
-        );
+        let text = format!("# sill-linux settings (LinuxHost/README.md)\n{}", toml::to_string_pretty(self)?);
         store.write_secret("config.toml", text.as_bytes())
     }
 
@@ -156,10 +163,7 @@ mod tests {
         let store = Store::open(temp.path()).unwrap();
         config.save(&store).unwrap();
         assert_eq!(Config::load(&store).unwrap(), config);
-        assert!(
-            toml::from_str::<Config>("nmae = 1").is_err(),
-            "typos are caught"
-        );
+        assert!(toml::from_str::<Config>("nmae = 1").is_err(), "typos are caught");
     }
 
     #[test]

@@ -178,14 +178,17 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 - [ ] **iPhone test 1**: the App Store app finds, pairs and shows the (empty) window list
 
 ### M2 — first picture
-- [ ] Mutter ScreenCast session: monitor and virtual monitor sized to the viewport
-- [ ] GStreamer pipeline: pipewiresrc → nvh265enc → hvcC access units → kinds 0/1; x265 fallback
-- [ ] Keyframe on demand (kind 44, new viewer), drop-before-queue mailbox
+- [x] Mutter ScreenCast + RemoteDesktop linked session: monitor, window, virtual monitor (`mutter.rs`)
+- [x] GStreamer pipeline: pipewiresrc → nvh265enc / vah265enc / x265enc → access units → kinds 0/1 (`capture.rs`, `screen.rs`)
+- [x] Keyframe on demand (kind 44, new viewer, re-asked if unanswered), the Mac's frame pacing, running stream in kind 16 (`coordinator.rs`)
+- [x] `sill-linux check-video [--dump FILE]`; a fake screen and a real GNOME test through a session (`tests/loopback.rs`)
+- [ ] The Desktop's stops: every monitor, then the Virtual Desktop sized to the device (`RecordVirtual` works; DesktopDisplays.swift, docs/virtual-desktop-plan.md) — moved to M5
 - [ ] **iPhone test 2**: the Desktop streams
 
 ### M3 — input
-- [ ] Mutter RemoteDesktop: pointer, buttons, scroll with phases, keys, typed text
-- [ ] Coordinate mapping from viewport to stream; Cmd→Ctrl key policy
+- [x] Mutter RemoteDesktop: pointer, buttons, finger scrolling with its finish, keys, typed text including Unicode (`input.rs`, `keys.rs`)
+- [x] Positions as fractions of the stream; ⌘ → Control (`[input] command_key`); keys let go on leaving or a silent link
+- [x] `scripts/headless-test.sh`: a private headless GNOME Shell and a GTK probe window; click, text, keys and scrolling checked end to end
 - [ ] **iPhone test 3**: use the Desktop from the phone
 
 ### M4 — windows

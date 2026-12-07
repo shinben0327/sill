@@ -76,18 +76,12 @@ trait Remote {
 pub async fn ask_open_pairing() -> Result<String> {
     let connection = zbus::Connection::session().await?;
     let proxy = RemoteProxy::new(&connection).await?;
-    proxy
-        .open_pairing()
-        .await
-        .context("no sill-linux host is running")
+    proxy.open_pairing().await.context("no sill-linux host is running")
 }
 
 /// Asks a running host to close its pairing window.
 pub async fn ask_cancel_pairing() -> Result<()> {
     let connection = zbus::Connection::session().await?;
     let proxy = RemoteProxy::new(&connection).await?;
-    proxy
-        .cancel_pairing()
-        .await
-        .context("no sill-linux host is running")
+    proxy.cancel_pairing().await.context("no sill-linux host is running")
 }

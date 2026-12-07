@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Runs the tests that need a desktop against a private, headless GNOME Shell: its own session
+# bus, a 1280x800 virtual monitor, nothing on your screen, your input untouched.
+#
+#   scripts/headless-test.sh            # cargo test -- --ignored, inside it
+#   scripts/headless-test.sh CMD...     # any command inside it (WAYLAND_DISPLAY is set)
+#
+# The input test reads what reached a GTK window (scripts/input-probe.py) from the file in
+# SILL_TEST_PROBE_LOG. Needs gnome-shell, dbus-run-session and python3-gi with GTK 4.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+
+if [[ "${SILL_HEADLESS_INSIDE:-}" != 1 ]]; then
+  export SILL_HEADLESS_INSIDE=1
+  # A bare session bus: nothing is started on demand, so the shell starts none of your session's
+  # services (accounts, calendars, the keyring), and settings are the defaults (a US layout, no
+  # extensions), the same on every machine.
+  bus=$(mktemp -d)
+  cat >"$bus/session.conf" <<CONF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=$bus</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>$bus</servicedir>
+  <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy>
+</busconfig>
+CONF
+  # Settings from a key file of our own: the defaults, but no "Welcome to GNOME" tour dialog,
+  # which a fresh shell shows and which would take the focus.
+  mkdir -p "$bus/config/glib-2.0/settings"
+  printf '[org/gnome/shell]\nwelcome-dialog-last-shown-version=%s\n' "'9999'" >"$bus/config/glib-2.0/settings/keyfile"
+  export GSETTINGS_BACKEND=keyfile XDG_CONFIG_HOME="$bus/config"
+  dbus-run-session --config-file="$bus/session.conf" -- "$0" "$@"
+  status=$?
+  rm -rf "$bus"
+  exit $status
+fi
+
+work=$(mktemp -d)
+trap 'kill $(jobs -p) 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
+display=sill-headless-$$
+gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 --wayland-display="$display" \
+  >"$work/shell.log" 2>&1 &
+# Ready once Mutter's screen cast answers and its Wayland socket is there (it comes later).
+for _ in $(seq 1 200); do
+  [[ -S "$XDG_RUNTIME_DIR/$display" ]] &&
+    gdbus introspect --session -d org.gnome.Mutter.ScreenCast -o /org/gnome/Mutter/ScreenCast >/dev/null 2>&1 && break
+  sleep 0.1
+done
+export WAYLAND_DISPLAY=$display
+
+export SILL_TEST_PROBE_LOG="$work/probe.log"
+# No IBus on the bare bus: GTK's own input method (what GTK falls back to) handles Unicode entry.
+GTK_IM_MODULE=gtk-im-context-simple GTK_A11Y=none python3 "$here/input-probe.py" 60 >"$SILL_TEST_PROBE_LOG" 2>"$work/probe.err" &
+for _ in $(seq 1 100); do grep -q '^READY' "$SILL_TEST_PROBE_LOG" 2>/dev/null && break; sleep 0.1; done
+grep -q '^READY' "$SILL_TEST_PROBE_LOG" || { echo "the probe window did not come up:" >&2; cat "$work/probe.err" >&2; exit 1; }
+
+if [[ $# -eq 0 ]]; then
+  cd "$here/.." && cargo test -- --ignored
+else
+  "$@"
+fi

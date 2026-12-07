@@ -98,10 +98,7 @@ impl Store {
         let path = self.path("identity.key");
         match fs::read(&path) {
             Ok(der) => Identity::from_pkcs8_der(&der).with_context(|| {
-                format!(
-                    "{} is not a P-256 PKCS#8 key; move it away to make a new identity",
-                    path.display()
-                )
+                format!("{} is not a P-256 PKCS#8 key; move it away to make a new identity", path.display())
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let identity = Identity::generate();
@@ -120,10 +117,7 @@ impl Store {
         match fs::read(&path) {
             Ok(bytes) => match <[u8; 32]>::try_from(bytes.as_slice()) {
                 Ok(key) => Ok(key),
-                Err(_) => bail!(
-                    "{} is not 32 bytes; move it away to make a new one",
-                    path.display()
-                ),
+                Err(_) => bail!("{} is not 32 bytes; move it away to make a new one", path.display()),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let key: [u8; 32] = sill_protocol::pairing::random_bytes();
@@ -138,8 +132,7 @@ impl Store {
     pub fn paired_devices(&self) -> Result<Vec<PairedDevice>> {
         let path = self.path("devices.json");
         match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("parsing {}", path.display())),
+            Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -166,8 +159,7 @@ impl Store {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp_path, &final_path)
-            .with_context(|| format!("replacing {}", final_path.display()))?;
+        fs::rename(&temp_path, &final_path).with_context(|| format!("replacing {}", final_path.display()))?;
         Ok(())
     }
 }
@@ -183,10 +175,7 @@ mod tests {
         let a = store.identity().unwrap();
         let b = store.identity().unwrap();
         assert_eq!(a.fingerprint(), b.fingerprint());
-        assert_eq!(
-            store.recognition_key().unwrap(),
-            store.recognition_key().unwrap()
-        );
+        assert_eq!(store.recognition_key().unwrap(), store.recognition_key().unwrap());
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(store.dir()), 0o700);
         assert_eq!(mode(&store.path("identity.key")), 0o600);
@@ -206,9 +195,7 @@ mod tests {
             method: "qr".into(),
             last_connected: None,
         };
-        store
-            .save_paired_devices(std::slice::from_ref(&device))
-            .unwrap();
+        store.save_paired_devices(std::slice::from_ref(&device)).unwrap();
         assert_eq!(store.paired_devices().unwrap(), vec![device.clone()]);
         assert_eq!(device.fingerprint_bytes(), Some([3; 32]));
     }

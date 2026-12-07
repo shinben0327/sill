@@ -16,9 +16,7 @@ impl SillVersion {
     pub fn parse(text: &str) -> Option<SillVersion> {
         let text = text.trim();
         let text = text.strip_prefix(['v', 'V']).unwrap_or(text);
-        let end = text
-            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-            .unwrap_or(text.len());
+        let end = text.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(text.len());
         let prefix = text[..end].trim_end_matches('.');
         if !prefix.starts_with(|c: char| c.is_ascii_digit()) {
             return None;
@@ -99,15 +97,7 @@ mod tests {
         assert_eq!(v("1.0.0"), v("1"));
         assert_eq!(v("0").to_string(), "0.0");
         assert_eq!(v("2.0.1").to_string(), "2.0.1");
-        for bad in [
-            "",
-            "v",
-            ".1",
-            "1..2",
-            "1.2.3.4.5.6.7.8.9",
-            "1234567890",
-            "١.٢",
-        ] {
+        for bad in ["", "v", ".1", "1..2", "1.2.3.4.5.6.7.8.9", "1234567890", "١.٢"] {
             assert!(SillVersion::parse(bad).is_none(), "{bad}");
         }
     }

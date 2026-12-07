@@ -193,20 +193,21 @@ pub enum InputEvent {
         /// What the pointer did.
         #[serde(rename = "_0")]
         action: PointerAction,
-        /// X in points.
+        /// X as a fraction (0…1) of the video frame's width.
         x: f64,
-        /// Y in points.
+        /// Y as a fraction (0…1) of the video frame's height.
         y: f64,
     },
-    /// `.scroll(x:, y:, dx:, dy:)`: scroll by `dx`/`dy` points with the pointer at `x`/`y`.
+    /// `.scroll(x:, y:, dx:, dy:)`: scroll with the pointer at `x`/`y`; `dx`/`dy` are fractions of
+    /// the frame the content moves (positive `dy`: the content moves down, natural scrolling).
     Scroll {
-        /// Pointer X.
+        /// Pointer X, a fraction of the frame.
         x: f64,
-        /// Pointer Y.
+        /// Pointer Y, a fraction of the frame.
         y: f64,
-        /// Horizontal delta in points.
+        /// Horizontal content motion, a fraction of the frame's width.
         dx: f64,
-        /// Vertical delta in points.
+        /// Vertical content motion, a fraction of the frame's height.
         dy: f64,
     },
     /// `.text(String)`: text to type as-is.
@@ -320,19 +321,13 @@ impl Viewport {
         Some(Viewport {
             width: side(self.width),
             height: side(self.height),
-            scale: self
-                .scale
-                .filter(|&s| ok(s))
-                .map(|s| s.clamp(*Self::SCALES.start(), *Self::SCALES.end())),
+            scale: self.scale.filter(|&s| ok(s)).map(|s| s.clamp(*Self::SCALES.start(), *Self::SCALES.end())),
             local_cursor: self.local_cursor,
             fps: self.fps,
             room: self
                 .room
                 .filter(|r| ok(r.width) && ok(r.height))
-                .map(|r| ViewportRoom {
-                    width: side(r.width),
-                    height: side(r.height),
-                }),
+                .map(|r| ViewportRoom { width: side(r.width), height: side(r.height) }),
             screen: self.screen.filter(|s| {
                 (1..=32768).contains(&s.pixel_width)
                     && (1..=32768).contains(&s.pixel_height)
@@ -398,15 +393,8 @@ pub struct StreamSettings {
 }
 
 /// The quality presets in bits per second (`QualityPreset`): Low … Extreme.
-pub const QUALITY_PRESETS: [i64; 7] = [
-    4_000_000,
-    8_000_000,
-    15_000_000,
-    25_000_000,
-    40_000_000,
-    80_000_000,
-    150_000_000,
-];
+pub const QUALITY_PRESETS: [i64; 7] =
+    [4_000_000, 8_000_000, 15_000_000, 25_000_000, 40_000_000, 80_000_000, 150_000_000];
 
 /// What streams now (`RunningStream`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -742,22 +730,10 @@ mod tests {
 
     #[test]
     fn stream_source_is_swift_shaped() {
-        assert_eq!(
-            String::from_utf8(encode(&StreamSource::Window { id: 7 })).unwrap(),
-            r#"{"window":{"_0":7}}"#
-        );
-        assert_eq!(
-            String::from_utf8(encode(&StreamSource::Desktop {})).unwrap(),
-            r#"{"desktop":{}}"#
-        );
-        assert_eq!(
-            String::from_utf8(encode(&StreamSource::None {})).unwrap(),
-            r#"{"none":{}}"#
-        );
-        assert_eq!(
-            decode::<StreamSource>(br#"{"window":{"_0":42}}"#),
-            Some(StreamSource::Window { id: 42 })
-        );
+        assert_eq!(String::from_utf8(encode(&StreamSource::Window { id: 7 })).unwrap(), r#"{"window":{"_0":7}}"#);
+        assert_eq!(String::from_utf8(encode(&StreamSource::Desktop {})).unwrap(), r#"{"desktop":{}}"#);
+        assert_eq!(String::from_utf8(encode(&StreamSource::None {})).unwrap(), r#"{"none":{}}"#);
+        assert_eq!(decode::<StreamSource>(br#"{"window":{"_0":42}}"#), Some(StreamSource::Window { id: 42 }));
         assert_eq!(decode::<StreamSource>(br#"{"virtual":{}}"#), None);
     }
 
@@ -766,50 +742,21 @@ mod tests {
         let cases: [(&str, InputEvent); 5] = [
             (
                 r#"{"pointer":{"_0":"leftDown","x":10.5,"y":20}}"#,
-                InputEvent::Pointer {
-                    action: PointerAction::LeftDown,
-                    x: 10.5,
-                    y: 20.0,
-                },
+                InputEvent::Pointer { action: PointerAction::LeftDown, x: 10.5, y: 20.0 },
             ),
-            (
-                r#"{"scroll":{"x":1,"y":2,"dx":-3.5,"dy":4}}"#,
-                InputEvent::Scroll {
-                    x: 1.0,
-                    y: 2.0,
-                    dx: -3.5,
-                    dy: 4.0,
-                },
-            ),
-            (
-                r#"{"text":{"_0":"héllo"}}"#,
-                InputEvent::Text {
-                    text: "héllo".into(),
-                },
-            ),
+            (r#"{"scroll":{"x":1,"y":2,"dx":-3.5,"dy":4}}"#, InputEvent::Scroll { x: 1.0, y: 2.0, dx: -3.5, dy: 4.0 }),
+            (r#"{"text":{"_0":"héllo"}}"#, InputEvent::Text { text: "héllo".into() }),
             (
                 r#"{"scrollGesture":{"_0":"momentumBegan","x":0,"y":0}}"#,
-                InputEvent::ScrollGesture {
-                    phase: ScrollPhase::MomentumBegan,
-                    x: 0.0,
-                    y: 0.0,
-                },
+                InputEvent::ScrollGesture { phase: ScrollPhase::MomentumBegan, x: 0.0, y: 0.0 },
             ),
             (
                 r#"{"key":{"hidUsage":4,"down":true,"modifiers":1048576}}"#,
-                InputEvent::Key {
-                    hid_usage: 4,
-                    down: true,
-                    modifiers: modifiers::COMMAND,
-                },
+                InputEvent::Key { hid_usage: 4, down: true, modifiers: modifiers::COMMAND },
             ),
         ];
         for (json, want) in cases {
-            assert_eq!(
-                decode::<InputEvent>(json.as_bytes()),
-                Some(want.clone()),
-                "{json}"
-            );
+            assert_eq!(decode::<InputEvent>(json.as_bytes()), Some(want.clone()), "{json}");
             assert_eq!(decode::<InputEvent>(&encode(&want)), Some(want));
         }
     }
@@ -836,19 +783,15 @@ mod tests {
             json,
             r#"{"macName":"Desk","windows":[{"id":3,"title":"Files","appName":"Files","bundleID":"org.gnome.Nautilus","width":800,"height":600}],"active":{"desktop":{}},"hostVersion":"0.1.0","protocol":1}"#
         );
-        let hello: Hello =
-            decode(br#"{"appVersion":"1.4","protocol":1,"device":"iPhone","future":{"x":1}}"#)
-                .unwrap();
+        let hello: Hello = decode(br#"{"appVersion":"1.4","protocol":1,"device":"iPhone","future":{"x":1}}"#).unwrap();
         assert_eq!(hello.app_version.as_deref(), Some("1.4"));
         assert_eq!(hello.protocol, Some(1));
     }
 
     #[test]
     fn pair_messages_and_settings() {
-        let request: PairRequest = decode(
-            br#"{"v":1,"method":"code","proof":"abc","name":"iPhone","model":"iPhone17,1"}"#,
-        )
-        .unwrap();
+        let request: PairRequest =
+            decode(br#"{"v":1,"method":"code","proof":"abc","name":"iPhone","model":"iPhone17,1"}"#).unwrap();
         assert_eq!(request.method, pair_method::CODE);
         let result = PairResult {
             ok: false,
@@ -856,10 +799,7 @@ mod tests {
             tries_left: Some(4),
             ..PairResult::default()
         };
-        assert_eq!(
-            String::from_utf8(encode(&result)).unwrap(),
-            r#"{"ok":false,"reason":"code","triesLeft":4}"#
-        );
+        assert_eq!(String::from_utf8(encode(&result)).unwrap(), r#"{"ok":false,"reason":"code","triesLeft":4}"#);
 
         let settings = StreamSettings {
             max_fps: 60,
@@ -874,16 +814,12 @@ mod tests {
         };
         let change: HostSettingsChange = decode(br#"{"token":3,"maxFPS":120}"#).unwrap();
         assert_eq!(change.applied_to(&settings).max_fps, 120);
-        assert!(String::from_utf8(encode(&settings))
-            .unwrap()
-            .contains(r#""maxFPS":60"#));
+        assert!(String::from_utf8(encode(&settings)).unwrap().contains(r#""maxFPS":60"#));
     }
 
     #[test]
     fn viewport_held() {
-        let v: Viewport =
-            decode(br#"{"width":40000,"height":800,"scale":9,"room":{"width":-1,"height":5}}"#)
-                .unwrap();
+        let v: Viewport = decode(br#"{"width":40000,"height":800,"scale":9,"room":{"width":-1,"height":5}}"#).unwrap();
         let held = v.held().unwrap();
         assert!((held.width - 16384.0).abs() < f64::EPSILON);
         assert_eq!(held.scale, Some(4.0));

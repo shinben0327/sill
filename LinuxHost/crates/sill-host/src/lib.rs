@@ -13,16 +13,26 @@
 //! | [`coordinator`] | StreamCoordinator | the catalog, the active source, settings |
 //! | [`discovery`] | NWListener.Service | Bonjour via Avahi |
 //! | [`control`] | Sill.app's menu | the D-Bus interface `sill-linux pair` and others call |
+//! | [`mutter`] | ScreenCaptureKit, CGEvent | Mutter's ScreenCast and RemoteDesktop over D-Bus |
+//! | [`capture`] | VideoToolbox, the encoder | PipeWire → GStreamer HEVC encoder → access units |
+//! | [`screen`] | the capture pipeline's owner | start/stop a stream, keyframes, bitrate (GNOME or fake) |
+//! | [`input`] | InputInjector | kind 8 → pointer, buttons, scrolling and keys through Mutter |
+//! | [`keys`] | KeyStrokes, TypedText | HID usages → evdev codes, shortcuts' modifiers, typed text |
 //! | [`ui`] | the pairing window | the code and QR code in the terminal, desktop notifications |
 
+pub mod capture;
 pub mod config;
 pub mod control;
 pub mod coordinator;
 pub mod discovery;
 pub mod door;
 pub mod host;
+pub mod input;
+pub mod keys;
+pub mod mutter;
 pub mod origin;
 pub mod pairing;
+pub mod screen;
 pub mod session;
 pub mod store;
 pub mod tls;

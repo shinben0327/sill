@@ -62,11 +62,29 @@ impl ParameterSets {
             sets.push(set.to_vec());
             rest = &rest[2 + len..];
         }
-        Some(ParameterSets {
-            nal_length_size,
-            sets,
-        })
+        Some(ParameterSets { nal_length_size, sets })
     }
+}
+
+/// Rebuilds an Annex B access unit from what goes on the wire (a device does the same with
+/// VideoToolbox's length-prefixed input): the parameter sets, if any, then the frame's NAL units,
+/// each after a 4-byte start code. Frames with another length-prefix size are not rebuilt.
+pub fn to_annex_b(unit: &AccessUnit) -> Vec<u8> {
+    const START: [u8; 4] = [0, 0, 0, 1];
+    let mut out = Vec::with_capacity(unit.frame.len() + 64);
+    for set in unit.parameter_sets.iter().flat_map(|p| &p.sets) {
+        out.extend_from_slice(&START);
+        out.extend_from_slice(set);
+    }
+    let mut rest = unit.frame.as_slice();
+    while let Some((len, tail)) = rest.split_first_chunk::<4>() {
+        let len = usize::try_from(u32::from_be_bytes(*len)).unwrap_or(usize::MAX);
+        let Some(nal) = tail.get(..len) else { break };
+        out.extend_from_slice(&START);
+        out.extend_from_slice(nal);
+        rest = &tail[len..];
+    }
+    out
 }
 
 /// One encoded picture, ready to send.
@@ -111,17 +129,10 @@ impl AccessUnit {
             return None;
         }
         let parameter_sets = match (vps, sps, pps) {
-            (Some(v), Some(s), Some(p)) => Some(ParameterSets {
-                nal_length_size: 4,
-                sets: vec![v, s, p],
-            }),
+            (Some(v), Some(s), Some(p)) => Some(ParameterSets { nal_length_size: 4, sets: vec![v, s, p] }),
             _ => None,
         };
-        Some(AccessUnit {
-            parameter_sets,
-            frame,
-            is_keyframe,
-        })
+        Some(AccessUnit { parameter_sets, frame, is_keyframe })
     }
 }
 
@@ -163,18 +174,11 @@ mod tests {
 
     #[test]
     fn parameter_sets_round_trip_and_layout() {
-        let ps = ParameterSets {
-            nal_length_size: 4,
-            sets: vec![vec![0x40, 1], vec![0x42, 1, 2], vec![0x44]],
-        };
+        let ps = ParameterSets { nal_length_size: 4, sets: vec![vec![0x40, 1], vec![0x42, 1, 2], vec![0x44]] };
         let bytes = ps.encode().unwrap();
         assert_eq!(bytes[..4], [4, 3, 0, 2]);
         assert_eq!(ParameterSets::decode(&bytes), Some(ps));
-        assert_eq!(
-            ParameterSets::decode(&[4, 1, 0, 9, 1]),
-            None,
-            "truncated set"
-        );
+        assert_eq!(ParameterSets::decode(&[4, 1, 0, 9, 1]), None, "truncated set");
         assert_eq!(ParameterSets::decode(&[4]), None);
     }
 
@@ -194,15 +198,9 @@ mod tests {
         stream.push(0); // trailing zero byte
         let au = AccessUnit::from_annex_b(&stream).unwrap();
         assert!(au.is_keyframe);
+        assert_eq!(AccessUnit::from_annex_b(&to_annex_b(&au)).as_ref(), Some(&au), "round trip");
         let ps = au.parameter_sets.unwrap();
-        assert_eq!(
-            ps.sets,
-            vec![
-                nal(nal_type::VPS, &[1, 2]),
-                nal(nal_type::SPS, &[3]),
-                nal(nal_type::PPS, &[4])
-            ]
-        );
+        assert_eq!(ps.sets, vec![nal(nal_type::VPS, &[1, 2]), nal(nal_type::SPS, &[3]), nal(nal_type::PPS, &[4])]);
         assert_eq!(au.frame, [&[0, 0, 0, 5][..], &nal(19, &[5, 6, 7])].concat());
     }
 

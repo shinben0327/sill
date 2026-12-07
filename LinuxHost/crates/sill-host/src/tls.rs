@@ -20,8 +20,7 @@ use rustls::crypto::{verify_tls13_signature, CryptoProvider, WebPkiSupportedAlgo
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, ServerConfig,
-    SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, ServerConfig, SignatureScheme,
 };
 use sill_protocol::identity::{fingerprint_of_certificate, Fingerprint, Identity};
 
@@ -56,10 +55,7 @@ impl fmt::Debug for PinVerifier {
 impl PinVerifier {
     /// A verifier that admits keys for which `trust` says yes.
     pub fn new(trust: TrustFn) -> PinVerifier {
-        PinVerifier {
-            trust,
-            algorithms: algorithms(),
-        }
+        PinVerifier { trust, algorithms: algorithms() }
     }
 
     fn check(&self, end_entity: &CertificateDer<'_>) -> Result<(), Error> {
@@ -70,9 +66,7 @@ impl PinVerifier {
         if (self.trust)(&fingerprint) {
             Ok(())
         } else {
-            Err(Error::InvalidCertificate(
-                CertificateError::ApplicationVerificationFailure,
-            ))
+            Err(Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure))
         }
     }
 
@@ -83,9 +77,7 @@ impl PinVerifier {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, Error> {
         if dss.scheme != SignatureScheme::ECDSA_NISTP256_SHA256 {
-            return Err(Error::PeerMisbehaved(
-                rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
-            ));
+            return Err(Error::PeerMisbehaved(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme));
         }
         verify_tls13_signature(message, cert, dss, &self.algorithms)
     }
@@ -102,8 +94,7 @@ impl ClientCertVerifier for PinVerifier {
         _intermediates: &[CertificateDer<'_>],
         _now: UnixTime,
     ) -> Result<ClientCertVerified, Error> {
-        self.check(end_entity)
-            .map(|()| ClientCertVerified::assertion())
+        self.check(end_entity).map(|()| ClientCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -138,8 +129,7 @@ impl ServerCertVerifier for PinVerifier {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        self.check(end_entity)
-            .map(|()| ServerCertVerified::assertion())
+        self.check(end_entity).map(|()| ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -165,20 +155,14 @@ impl ServerCertVerifier for PinVerifier {
     }
 }
 
-fn certificate_and_key(
-    identity: &Identity,
-) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+fn certificate_and_key(identity: &Identity) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
     let cert = CertificateDer::from(identity.self_signed_certificate());
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.to_pkcs8_der()));
     (vec![cert], key)
 }
 
 /// The host's config for one connection that negotiates `alpn`, admitting keys `trust` accepts.
-pub fn server_config(
-    identity: &Identity,
-    alpn: &[u8],
-    trust: TrustFn,
-) -> Result<ServerConfig, Error> {
+pub fn server_config(identity: &Identity, alpn: &[u8], trust: TrustFn) -> Result<ServerConfig, Error> {
     let (certs, key) = certificate_and_key(identity);
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -194,15 +178,10 @@ pub fn server_config(
 /// A device's config: dials with `alpn`, presents `identity`, trusts only a host whose key is
 /// `host` (or any host for `None`, as a device does on its first pairing connection, whose proof
 /// then binds the key it saw).
-pub fn client_config(
-    identity: &Identity,
-    alpn: &[u8],
-    host: Option<Fingerprint>,
-) -> Result<ClientConfig, Error> {
+pub fn client_config(identity: &Identity, alpn: &[u8], host: Option<Fingerprint>) -> Result<ClientConfig, Error> {
     let (certs, key) = certificate_and_key(identity);
-    let trust: TrustFn = Arc::new(move |fp| {
-        host.is_none_or(|want| sill_protocol::pairing::constant_time_eq(fp, &want))
-    });
+    let trust: TrustFn =
+        Arc::new(move |fp| host.is_none_or(|want| sill_protocol::pairing::constant_time_eq(fp, &want)));
     let mut config = ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -231,10 +210,7 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
 
-    async fn handshake(
-        host_trusts_device: bool,
-        device_pins_host: bool,
-    ) -> Result<(Fingerprint, Vec<u8>), String> {
+    async fn handshake(host_trusts_device: bool, device_pins_host: bool) -> Result<(Fingerprint, Vec<u8>), String> {
         let host = Identity::generate();
         let device = Identity::generate();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -243,37 +219,22 @@ mod tests {
         let device_fp = *device.fingerprint();
         let server = tokio::spawn(async move {
             let (tcp, _) = listener.accept().await.unwrap();
-            let start = LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp)
-                .await
-                .map_err(|e| e.to_string())?;
-            let alpn: Vec<u8> = start
-                .client_hello()
-                .alpn()
-                .and_then(|mut a| a.next())
-                .unwrap_or_default()
-                .to_vec();
+            let start =
+                LazyConfigAcceptor::new(rustls::server::Acceptor::default(), tcp).await.map_err(|e| e.to_string())?;
+            let alpn: Vec<u8> = start.client_hello().alpn().and_then(|mut a| a.next()).unwrap_or_default().to_vec();
             let trust: TrustFn = Arc::new(move |fp| host_trusts_device && *fp == device_fp);
             let config = server_config(&host_for_task, &alpn, trust).unwrap();
-            let mut tls = start
-                .into_stream(Arc::new(config))
-                .await
-                .map_err(|e| e.to_string())?;
+            let mut tls = start.into_stream(Arc::new(config)).await.map_err(|e| e.to_string())?;
             let seen = peer_fingerprint(tls.get_ref().1.peer_certificates()).unwrap();
             let negotiated = tls.get_ref().1.alpn_protocol().unwrap().to_vec();
             tls.write_all(b"hi").await.unwrap();
             tls.flush().await.unwrap();
             Ok::<_, String>((seen, negotiated))
         });
-        let pin = if device_pins_host {
-            Some(*host.fingerprint())
-        } else {
-            Some([0; 32])
-        };
+        let pin = if device_pins_host { Some(*host.fingerprint()) } else { Some([0; 32]) };
         let config = client_config(&device, sill_protocol::ALPN_SESSION, pin).unwrap();
         let tcp = TcpStream::connect(addr).await.unwrap();
-        let client = TlsConnector::from(Arc::new(config))
-            .connect(server_name(), tcp)
-            .await;
+        let client = TlsConnector::from(Arc::new(config)).connect(server_name(), tcp).await;
         if let Ok(mut tls) = client {
             let mut buf = [0u8; 2];
             let _ = tls.read_exact(&mut buf).await;
@@ -286,13 +247,7 @@ mod tests {
         let (seen, alpn) = handshake(true, true).await.unwrap();
         assert_eq!(alpn, sill_protocol::ALPN_SESSION);
         assert_ne!(seen, [0; 32]);
-        assert!(
-            handshake(false, true).await.is_err(),
-            "host refuses an unknown key"
-        );
-        assert!(
-            handshake(true, false).await.is_err(),
-            "device refuses a host with another key"
-        );
+        assert!(handshake(false, true).await.is_err(), "host refuses an unknown key");
+        assert!(handshake(true, false).await.is_err(), "device refuses a host with another key");
     }
 }

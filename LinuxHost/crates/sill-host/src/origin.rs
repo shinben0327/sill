@@ -51,20 +51,9 @@ pub enum InterfaceKind {
 pub fn interface_kind(name: &str) -> InterfaceKind {
     if name == "lo" {
         InterfaceKind::Loopback
-    } else if [
-        "tailscale",
-        "tun",
-        "tap",
-        "wg",
-        "ppp",
-        "zt",
-        "ipsec",
-        "nordlynx",
-        "proton",
-        "mullvad",
-    ]
-    .iter()
-    .any(|p| name.starts_with(p))
+    } else if ["tailscale", "tun", "tap", "wg", "ppp", "zt", "ipsec", "nordlynx", "proton", "mullvad"]
+        .iter()
+        .any(|p| name.starts_with(p))
     {
         InterfaceKind::Tunnel
     } else {
@@ -101,11 +90,7 @@ impl Interfaces {
                     if_addrs::IfAddr::V4(a) => a.prefixlen,
                     if_addrs::IfAddr::V6(a) => a.prefixlen,
                 };
-                LocalAddress {
-                    interface: i.name.clone(),
-                    ip: i.ip(),
-                    prefix,
-                }
+                LocalAddress { interface: i.name.clone(), ip: i.ip(), prefix }
             })
             .collect();
         Interfaces { addresses }
@@ -114,10 +99,7 @@ impl Interfaces {
     /// The interface that owns `ip`, if it is one of ours.
     pub fn owner(&self, ip: IpAddr) -> Option<&str> {
         let ip = unmapped(ip);
-        self.addresses
-            .iter()
-            .find(|a| a.ip == ip)
-            .map(|a| a.interface.as_str())
+        self.addresses.iter().find(|a| a.ip == ip).map(|a| a.interface.as_str())
     }
 
     /// The addresses on tunnel interfaces that a device can dial (not link-local), in a stable
@@ -126,9 +108,7 @@ impl Interfaces {
         let mut out: Vec<&LocalAddress> = self
             .addresses
             .iter()
-            .filter(|a| {
-                interface_kind(&a.interface) == InterfaceKind::Tunnel && !is_link_local(a.ip)
-            })
+            .filter(|a| interface_kind(&a.interface) == InterfaceKind::Tunnel && !is_link_local(a.ip))
             .collect();
         out.sort_by_key(|a| (a.ip.is_ipv6(), a.ip));
         out
@@ -160,15 +140,11 @@ fn is_private(ip: IpAddr) -> bool {
 fn in_prefix(network: IpAddr, bits: u8, address: IpAddr) -> bool {
     match (network, address) {
         (IpAddr::V4(n), IpAddr::V4(a)) => {
-            let mask = u32::MAX
-                .checked_shl(32 - u32::from(bits.min(32)))
-                .unwrap_or(0);
+            let mask = u32::MAX.checked_shl(32 - u32::from(bits.min(32))).unwrap_or(0);
             u32::from(n) & mask == u32::from(a) & mask
         }
         (IpAddr::V6(n), IpAddr::V6(a)) => {
-            let mask = u128::MAX
-                .checked_shl(128 - u32::from(bits.min(128)))
-                .unwrap_or(0);
+            let mask = u128::MAX.checked_shl(128 - u32::from(bits.min(128))).unwrap_or(0);
             u128::from(n) & mask == u128::from(a) & mask
         }
         _ => false,
@@ -194,9 +170,7 @@ pub fn classify(remote: IpAddr, local: IpAddr, interfaces: &Interfaces) -> Origi
             Some(name) => a.interface == name,
             None => interface_kind(&a.interface) == InterfaceKind::Lan,
         };
-        candidate
-            && interface_kind(&a.interface) == InterfaceKind::Lan
-            && in_prefix(a.ip, a.prefix, remote)
+        candidate && interface_kind(&a.interface) == InterfaceKind::Lan && in_prefix(a.ip, a.prefix, remote)
     });
     if on_link || is_private(remote) {
         Origin::Lan
@@ -233,11 +207,8 @@ mod tests {
     }
 
     fn here() -> Interfaces {
-        let a = |interface: &str, addr: &str, prefix| LocalAddress {
-            interface: interface.into(),
-            ip: ip(addr),
-            prefix,
-        };
+        let a =
+            |interface: &str, addr: &str, prefix| LocalAddress { interface: interface.into(), ip: ip(addr), prefix };
         Interfaces {
             addresses: vec![
                 a("lo", "127.0.0.1", 8),
@@ -253,47 +224,18 @@ mod tests {
     #[test]
     fn classifies_like_the_mac() {
         let i = here();
-        assert_eq!(
-            classify(ip("127.0.0.1"), ip("127.0.0.1"), &i),
-            Origin::Loopback
-        );
-        assert_eq!(
-            classify(ip("::ffff:192.168.1.50"), ip("192.168.1.20"), &i),
-            Origin::Lan
-        );
-        assert_eq!(
-            classify(
-                ip("2001:db8:1:2::77"),
-                ip("2001:db8:1:2::1"),
-                &i
-            ),
-            Origin::Lan
-        );
-        assert_eq!(
-            classify(ip("100.101.102.103"), ip("100.64.0.7"), &i),
-            Origin::Vpn
-        );
-        assert_eq!(
-            classify(ip("fd7a:115c:a1e0::9"), ip("fd7a:115c:a1e0::7"), &i),
-            Origin::Vpn
-        );
-        assert_eq!(
-            classify(ip("8.8.8.8"), ip("192.168.1.20"), &i),
-            Origin::Internet
-        );
-        assert_eq!(
-            classify(ip("10.0.0.9"), ip("192.168.1.20"), &i),
-            Origin::Lan,
-            "private"
-        );
+        assert_eq!(classify(ip("127.0.0.1"), ip("127.0.0.1"), &i), Origin::Loopback);
+        assert_eq!(classify(ip("::ffff:192.168.1.50"), ip("192.168.1.20"), &i), Origin::Lan);
+        assert_eq!(classify(ip("2001:db8:1:2::77"), ip("2001:db8:1:2::1"), &i), Origin::Lan);
+        assert_eq!(classify(ip("100.101.102.103"), ip("100.64.0.7"), &i), Origin::Vpn);
+        assert_eq!(classify(ip("fd7a:115c:a1e0::9"), ip("fd7a:115c:a1e0::7"), &i), Origin::Vpn);
+        assert_eq!(classify(ip("8.8.8.8"), ip("192.168.1.20"), &i), Origin::Internet);
+        assert_eq!(classify(ip("10.0.0.9"), ip("192.168.1.20"), &i), Origin::Lan, "private");
         assert!(home_admits(Origin::Lan) && !home_admits(Origin::Vpn));
         assert!(remote_admits(Origin::Vpn, false) && !remote_admits(Origin::Internet, false));
         assert!(is_this_host(ip("192.168.1.20"), &i));
         assert_eq!(
-            i.vpn_addresses()
-                .iter()
-                .map(|a| a.ip.to_string())
-                .collect::<Vec<_>>(),
+            i.vpn_addresses().iter().map(|a| a.ip.to_string()).collect::<Vec<_>>(),
             ["100.64.0.7", "fd7a:115c:a1e0::7"]
         );
     }

@@ -22,10 +22,7 @@ trait AvahiServer {
     fn get_alternative_service_name(&self, name: &str) -> zbus::Result<String>;
 }
 
-#[zbus::proxy(
-    interface = "org.freedesktop.Avahi.EntryGroup",
-    default_service = "org.freedesktop.Avahi"
-)]
+#[zbus::proxy(interface = "org.freedesktop.Avahi.EntryGroup", default_service = "org.freedesktop.Avahi")]
 trait AvahiEntryGroup {
     #[allow(clippy::too_many_arguments)]
     #[zbus(name = "AddService")]
@@ -60,18 +57,8 @@ const STATE_FAILURE: i32 = 4;
 /// The TXT record for one registration.
 pub fn txt_record(recognition_key: &[u8; 32], require_pairing: bool) -> Vec<Vec<u8>> {
     vec![
-        format!(
-            "{}={}",
-            recognition_tag::TXT_KEY,
-            recognition_tag::make(recognition_key, None)
-        )
-        .into_bytes(),
-        format!(
-            "{}={}",
-            home_door_txt::KEY,
-            home_door_txt::value(require_pairing)
-        )
-        .into_bytes(),
+        format!("{}={}", recognition_tag::TXT_KEY, recognition_tag::make(recognition_key, None)).into_bytes(),
+        format!("{}={}", home_door_txt::KEY, home_door_txt::value(require_pairing)).into_bytes(),
     ]
 }
 
@@ -87,18 +74,13 @@ pub struct Advertisement {
 impl Advertisement {
     /// Registers `name` on `port` with `txt`, taking an alternative name on a collision.
     pub async fn register(name: &str, port: u16, txt: Vec<Vec<u8>>) -> Result<Advertisement> {
-        let connection = zbus::Connection::system()
-            .await
-            .context("connecting to the system bus")?;
+        let connection = zbus::Connection::system().await.context("connecting to the system bus")?;
         let server = AvahiServerProxy::new(&connection).await?;
         let path = server
             .entry_group_new()
             .await
             .context("Avahi is not running (sudo systemctl enable --now avahi-daemon)")?;
-        let group = AvahiEntryGroupProxy::builder(&connection)
-            .path(path)?
-            .build()
-            .await?;
+        let group = AvahiEntryGroupProxy::builder(&connection).path(path)?.build().await?;
         let mut states = group.receive_state_changed().await?;
         let mut name = name.to_owned();
         for _ in 0..10 {
@@ -118,23 +100,16 @@ impl Advertisement {
                 .context("adding the service")?;
             group.commit().await?;
             loop {
-                let Some(signal) = states.next().await else {
-                    anyhow::bail!("Avahi went away")
-                };
+                let Some(signal) = states.next().await else { anyhow::bail!("Avahi went away") };
                 let args = signal.args()?;
                 match args.state {
                     STATE_ESTABLISHED => {
-                        tracing::info!(
-                            "advertising \"{name}\" ({}) on port {port}",
-                            sill_protocol::SERVICE_TYPE
-                        );
+                        tracing::info!("advertising \"{name}\" ({}) on port {port}", sill_protocol::SERVICE_TYPE);
                         return Ok(Advertisement { group, name });
                     }
                     STATE_COLLISION => {
                         let next = server.get_alternative_service_name(&name).await?;
-                        tracing::info!(
-                            "the name \"{name}\" is taken on this network; using \"{next}\""
-                        );
+                        tracing::info!("the name \"{name}\" is taken on this network; using \"{next}\"");
                         name = next;
                         group.reset().await?;
                         break;

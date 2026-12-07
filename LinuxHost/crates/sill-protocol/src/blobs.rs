@@ -46,10 +46,7 @@ mod tests {
     fn thumbnail_round_trip() {
         let bytes = encode_thumbnail(0x0102_0304, &[0xFF, 0xD8]);
         assert_eq!(bytes, [1, 2, 3, 4, 0xFF, 0xD8]);
-        assert_eq!(
-            decode_thumbnail(&bytes),
-            Some((0x0102_0304, &[0xFF, 0xD8][..]))
-        );
+        assert_eq!(decode_thumbnail(&bytes), Some((0x0102_0304, &[0xFF, 0xD8][..])));
         assert_eq!(decode_thumbnail(&[1, 2, 3, 4]), None);
     }
 
@@ -57,10 +54,7 @@ mod tests {
     fn icon_round_trip() {
         let bytes = encode_icon("org.gnome.Nautilus", &[0x89, b'P']).unwrap();
         assert_eq!(&bytes[..2], &[0, 18]);
-        assert_eq!(
-            decode_icon(&bytes),
-            Some(("org.gnome.Nautilus", &[0x89, b'P'][..]))
-        );
+        assert_eq!(decode_icon(&bytes), Some(("org.gnome.Nautilus", &[0x89, b'P'][..])));
         assert_eq!(decode_icon(&[0, 2, b'a', b'b']), None, "no image bytes");
         assert_eq!(decode_icon(&[0, 9, b'a']), None, "truncated id");
     }

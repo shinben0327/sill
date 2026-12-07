@@ -4,9 +4,9 @@ A host for **GNOME on Wayland** that the Sill app for iPhone and iPad connects t
 to Sill for Mac: find it at home or through your own VPN, pair it with a QR code or a 12-digit
 code, then stream the desktop or single windows and use them from the device.
 
-> Status: early development. The wire protocol crate is complete for the session and pairing
-> messages; the networking, capture, encoding and input layers are being built milestone by
-> milestone. See [docs/linux-host-plan.md](../docs/linux-host-plan.md) for the plan and the
+> Status: early development. Pairing, sessions, streaming the primary monitor and input (pointer,
+> scrolling, keys, typed text) work; windows, apps and the parity features are being built
+> milestone by milestone. See [docs/linux-host-plan.md](../docs/linux-host-plan.md) for the plan and the
 > checklist, and [docs/steps/2026-12-06-linux-host.md](../docs/steps/2026-12-06-linux-host.md)
 > for the work log.
 
@@ -22,9 +22,10 @@ code, then stream the desktop or single windows and use them from the device.
 - Ubuntu 26.04 or another distribution with GNOME 50+ on Wayland (Mutter's ScreenCast and
   RemoteDesktop D-Bus APIs), PipeWire and Avahi.
 - Rust 1.85 or newer.
-- For video (from milestone M2): GStreamer 1.24+ with `pipewiresrc` and an HEVC encoder
-  (`nvh265enc` on NVIDIA, `vah265enc` on Intel/AMD, or `x265enc` in software), plus
-  `libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` to build.
+- For video: GStreamer 1.24+ with `pipewiresrc` (gstreamer1.0-pipewire) and an HEVC encoder:
+  `nvh265enc` on NVIDIA or `vah265enc` on Intel/AMD (gstreamer1.0-plugins-bad), or `x265enc` in
+  software (gstreamer1.0-plugins-ugly). To build: `libgstreamer1.0-dev
+  libgstreamer-plugins-base1.0-dev`.
 
 ## Build, test, run
 
@@ -35,6 +36,43 @@ cargo clippy --all-targets -- -D warnings    # must be clean
 cargo fmt --check
 ./target/release/sill-linux
 ```
+
+Check that this desktop streams before pairing anything:
+
+```
+sill-linux check-video                       # the primary monitor, 3 s
+sill-linux check-video --virtual-size 1180x820 --dump /tmp/v.h265   # a virtual monitor; play the file
+SILL_LINUX_ENCODER=x265 sill-linux check-video   # force an encoder: nvenc, vaapi or x265
+cargo test -- --ignored                      # the whole path through a session (needs GNOME)
+scripts/headless-test.sh                     # the same, plus input, in a private headless GNOME Shell
+```
+
+`scripts/headless-test.sh` starts `gnome-shell --headless` with a 1280×800 virtual monitor on a
+private session bus, opens a GTK window that logs what reaches it (`scripts/input-probe.py`), and
+runs the `--ignored` tests against it: nothing shows on your screen and your mouse and keyboard
+are not touched.
+
+## Configuration
+
+`$XDG_CONFIG_HOME/sill-linux/config.toml` (usually `~/.config/sill-linux/config.toml`). Every key
+is optional; the device's Settings panel changes the `[stream]` values and they are saved here.
+
+```toml
+name = "Desk"              # the name devices show (default: the machine's hostname)
+require_pairing = true     # only paired devices get a session at home
+remote_access = false      # serve paired devices on VPN addresses (Tailscale, WireGuard)
+remote_port = 7455
+internet = false           # also let the remote door take internet addresses
+
+[stream]
+max_fps = 60
+bitrate = 15000000         # bits per second at 60 fps
+
+[input]
+command_key = "control"    # a device's ⌘: "control" (⌘C copies) or "super"
+```
+
+`SILL_LINUX_ENCODER=nvenc|vaapi|x265` forces a video encoder; `RUST_LOG=sill_host=debug` logs more.
 
 ## Rules for this directory
 

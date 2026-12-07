@@ -62,16 +62,7 @@ impl Notifier {
             return;
         };
         if let Ok(id) = proxy
-            .notify(
-                "Sill",
-                self.last,
-                "video-display",
-                summary,
-                body,
-                &[],
-                std::collections::HashMap::new(),
-                0,
-            )
+            .notify("Sill", self.last, "video-display", summary, body, &[], std::collections::HashMap::new(), 0)
             .await
         {
             self.last = id;
@@ -90,18 +81,10 @@ pub async fn run(host: Arc<Host>, notify: bool) {
             Err(RecvError::Closed) => return,
         };
         match event {
-            HostEvent::PairingOffer {
-                code,
-                url,
-                seconds_left,
-                asked_by,
-            } => {
+            HostEvent::PairingOffer { code, url, seconds_left, asked_by } => {
                 let grouped = sill_protocol::pairing::code::grouped(&code);
                 let minutes = seconds_left.div_ceil(60);
-                let who = asked_by
-                    .as_deref()
-                    .map(|n| format!("{n} asks to pair. "))
-                    .unwrap_or_default();
+                let who = asked_by.as_deref().map(|n| format!("{n} asks to pair. ")).unwrap_or_default();
                 println!("\n{who}Pair a device with this code (open for {minutes} min):\n\n    {grouped}\n");
                 if asked_by.is_none() {
                     if let Some(qr) = qr_text(&url) {
@@ -110,10 +93,7 @@ pub async fn run(host: Arc<Host>, notify: bool) {
                 }
                 if notify {
                     notifier
-                        .show(
-                            &format!("{who}Pairing code"),
-                            &format!("Type {grouped} in Sill on your device."),
-                        )
+                        .show(&format!("{who}Pairing code"), &format!("Type {grouped} in Sill on your device."))
                         .await;
                 }
             }
@@ -137,12 +117,7 @@ pub async fn run(host: Arc<Host>, notify: bool) {
             HostEvent::Paired { name } => {
                 println!("Paired {name}.");
                 if notify {
-                    notifier
-                        .show(
-                            "Paired",
-                            &format!("{name} can now use this computer with Sill."),
-                        )
-                        .await;
+                    notifier.show("Paired", &format!("{name} can now use this computer with Sill.")).await;
                 }
             }
         }

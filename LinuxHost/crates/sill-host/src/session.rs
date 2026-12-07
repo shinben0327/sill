@@ -100,6 +100,9 @@ pub struct Shared {
     pub streaming: AtomicBool,
     /// Milliseconds since the session began at the last input.
     last_input_ms: AtomicU64,
+    /// Milliseconds since `created` when anything (a ping too) last came from the device.
+    heard_ms: AtomicU64,
+    created: Instant,
     frames: Mutex<Frames>,
     frame_ready: Notify,
 }
@@ -109,23 +112,29 @@ impl Default for Shared {
         Shared {
             streaming: AtomicBool::new(false),
             last_input_ms: AtomicU64::new(0),
-            frames: Mutex::new(Frames {
-                pending: std::collections::VecDeque::new(),
-                needs_keyframe: true,
-            }),
+            heard_ms: AtomicU64::new(0),
+            created: Instant::now(),
+            frames: Mutex::new(Frames { pending: std::collections::VecDeque::new(), needs_keyframe: true }),
             frame_ready: Notify::new(),
         }
     }
 }
 
 impl Shared {
+    /// How long since anything came from the device.
+    pub fn silent_for(&self) -> Duration {
+        self.created.elapsed().saturating_sub(Duration::from_millis(self.heard_ms.load(Ordering::Relaxed)))
+    }
+
+    fn heard(&self) {
+        #[allow(clippy::cast_possible_truncation)] // 584 million years
+        self.heard_ms.store(self.created.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
     /// Offers one frame. `parameter_sets` is the stream's current kind 0, sent ahead of the
     /// keyframe that starts (or restarts) a session's picture.
     pub fn offer_frame(&self, parameter_sets: Option<&Message>, frame: Message) -> FrameFate {
-        let mut f = self
-            .frames
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut f = self.frames.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let fate = if f.needs_keyframe {
             match (frame.is_keyframe, parameter_sets) {
                 (true, Some(ps)) => {
@@ -155,22 +164,13 @@ impl Shared {
     /// The session's picture restarts (a new source, or the device asked, kind 44): nothing is
     /// sent until the next keyframe.
     pub fn restart_picture(&self) {
-        let mut f = self
-            .frames
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f.pending
-            .retain(|m| !matches!(m.kind, Kind::Frame | Kind::ParameterSets));
+        let mut f = self.frames.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f.pending.retain(|m| !matches!(m.kind, Kind::Frame | Kind::ParameterSets));
         f.needs_keyframe = true;
     }
 
     fn take_frames(&self) -> Vec<Message> {
-        self.frames
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pending
-            .drain(..)
-            .collect()
+        self.frames.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pending.drain(..).collect()
     }
 }
 
@@ -223,11 +223,7 @@ where
     let (out_tx, out_rx) = mpsc::channel(QUEUE_DEPTH);
     let shared = Arc::new(Shared::default());
     let began = Instant::now();
-    let handle = SessionHandle {
-        info,
-        out: out_tx.clone(),
-        shared: Arc::clone(&shared),
-    };
+    let handle = SessionHandle { info, out: out_tx.clone(), shared: Arc::clone(&shared) };
     if events.send(Event::Joined(handle)).await.is_err() {
         return;
     }
@@ -272,6 +268,7 @@ async fn read_loop<R: AsyncRead>(
                 Ok(None) => break,
                 Err(e) => return format!("refused: {e}"),
             };
+            shared.heard();
             match message.kind {
                 Kind::Ping => {
                     let pong = Message::new(Kind::Pong, message.payload);
@@ -283,9 +280,7 @@ async fn read_loop<R: AsyncRead>(
                 kind => {
                     if matches!(kind, Kind::Input | Kind::Gesture) {
                         #[allow(clippy::cast_possible_truncation)]
-                        shared
-                            .last_input_ms
-                            .store(began.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        shared.last_input_ms.store(began.elapsed().as_millis() as u64, Ordering::Relaxed);
                     }
                     if events.send(Event::Received(id, message)).await.is_err() {
                         return "coordinator gone".into();
@@ -308,8 +303,7 @@ async fn write_loop<W: AsyncWrite>(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let live = |shared: &Shared| {
         let last_input = Duration::from_millis(shared.last_input_ms.load(Ordering::Relaxed));
-        let input_recent = last_input > Duration::ZERO
-            && began.elapsed().saturating_sub(last_input) < INPUT_RECENCY;
+        let input_recent = last_input > Duration::ZERO && began.elapsed().saturating_sub(last_input) < INPUT_RECENCY;
         shared.streaming.load(Ordering::Relaxed) || input_recent
     };
     loop {
@@ -360,52 +354,20 @@ mod tests {
     #[test]
     fn frames_wait_for_a_keyframe_and_drop_deltas_when_behind() {
         let shared = Shared::default();
-        let frame = |key: bool, n: u8| Message {
-            kind: Kind::Frame,
-            timestamp: 0.0,
-            is_keyframe: key,
-            payload: vec![n],
-        };
+        let frame =
+            |key: bool, n: u8| Message { kind: Kind::Frame, timestamp: 0.0, is_keyframe: key, payload: vec![n] };
         let ps = Message::new(Kind::ParameterSets, vec![4, 0]);
-        assert_eq!(
-            shared.offer_frame(Some(&ps), frame(false, 1)),
-            FrameFate::Withheld
-        );
-        assert_eq!(
-            shared.offer_frame(None, frame(true, 2)),
-            FrameFate::Withheld,
-            "no parameter sets yet"
-        );
-        assert_eq!(
-            shared.offer_frame(Some(&ps), frame(true, 3)),
-            FrameFate::Queued
-        );
-        assert_eq!(
-            shared.offer_frame(Some(&ps), frame(false, 4)),
-            FrameFate::Queued
-        );
-        assert_eq!(
-            shared.offer_frame(Some(&ps), frame(false, 5)),
-            FrameFate::DroppedWantsKeyframe
-        );
-        assert_eq!(
-            shared.offer_frame(Some(&ps), frame(false, 6)),
-            FrameFate::Withheld
-        );
+        assert_eq!(shared.offer_frame(Some(&ps), frame(false, 1)), FrameFate::Withheld);
+        assert_eq!(shared.offer_frame(None, frame(true, 2)), FrameFate::Withheld, "no parameter sets yet");
+        assert_eq!(shared.offer_frame(Some(&ps), frame(true, 3)), FrameFate::Queued);
+        assert_eq!(shared.offer_frame(Some(&ps), frame(false, 4)), FrameFate::Queued);
+        assert_eq!(shared.offer_frame(Some(&ps), frame(false, 5)), FrameFate::DroppedWantsKeyframe);
+        assert_eq!(shared.offer_frame(Some(&ps), frame(false, 6)), FrameFate::Withheld);
         let taken = shared.take_frames();
-        assert_eq!(
-            taken.iter().map(|m| m.kind).collect::<Vec<_>>(),
-            [Kind::ParameterSets, Kind::Frame, Kind::Frame]
-        );
-        assert_eq!(
-            shared.offer_frame(Some(&ps), frame(true, 7)),
-            FrameFate::Queued
-        );
+        assert_eq!(taken.iter().map(|m| m.kind).collect::<Vec<_>>(), [Kind::ParameterSets, Kind::Frame, Kind::Frame]);
+        assert_eq!(shared.offer_frame(Some(&ps), frame(true, 7)), FrameFate::Queued);
         shared.restart_picture();
         assert!(shared.take_frames().is_empty());
-        assert_eq!(
-            shared.offer_frame(Some(&ps), frame(false, 8)),
-            FrameFate::Withheld
-        );
+        assert_eq!(shared.offer_frame(Some(&ps), frame(false, 8)), FrameFate::Withheld);
     }
 }

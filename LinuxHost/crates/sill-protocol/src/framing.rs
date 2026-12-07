@@ -241,18 +241,12 @@ pub enum FramingError {
 impl Message {
     /// A message stamped with the current wall clock and no keyframe flag.
     pub fn new(kind: Kind, payload: Vec<u8>) -> Message {
-        Message {
-            kind,
-            timestamp: now_seconds(),
-            is_keyframe: false,
-            payload,
-        }
+        Message { kind, timestamp: now_seconds(), is_keyframe: false, payload }
     }
 
     /// The bytes on the wire: header then payload (`StreamMessage.serialized()`).
     pub fn to_bytes(&self) -> Result<Vec<u8>, FramingError> {
-        let len = u32::try_from(self.payload.len())
-            .map_err(|_| FramingError::TooLong(self.payload.len()))?;
+        let len = u32::try_from(self.payload.len()).map_err(|_| FramingError::TooLong(self.payload.len()))?;
         let mut out = Vec::with_capacity(HEADER_LENGTH + self.payload.len());
         out.push(self.kind.as_u8());
         out.extend_from_slice(&self.timestamp.to_bits().to_be_bytes());
@@ -265,9 +259,7 @@ impl Message {
 
 /// Seconds since 1970 as an `f64`, the header's clock.
 pub fn now_seconds() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64())
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// Why a reader stopped.
@@ -296,10 +288,7 @@ pub struct MessageReader {
 impl MessageReader {
     /// A reader that refuses payloads over `cap` bytes (see [`caps`]).
     pub fn new(cap: usize) -> MessageReader {
-        MessageReader {
-            buffer: Vec::new(),
-            cap,
-        }
+        MessageReader { buffer: Vec::new(), cap }
     }
 
     /// Appends received bytes.
@@ -313,10 +302,7 @@ impl MessageReader {
             return Ok(None);
         };
         if header.payload_length > self.cap {
-            return Err(ReadError::OverCap {
-                announced: header.payload_length,
-                cap: self.cap,
-            });
+            return Err(ReadError::OverCap { announced: header.payload_length, cap: self.cap });
         }
         let total = HEADER_LENGTH + header.payload_length;
         if self.buffer.len() < total {
@@ -324,12 +310,7 @@ impl MessageReader {
         }
         let payload = self.buffer[HEADER_LENGTH..total].to_vec();
         self.buffer.drain(..total);
-        Ok(Some(Message {
-            kind: header.kind,
-            timestamp: header.timestamp,
-            is_keyframe: header.is_keyframe,
-            payload,
-        }))
+        Ok(Some(Message { kind: header.kind, timestamp: header.timestamp, is_keyframe: header.is_keyframe, payload }))
     }
 
     /// Bytes held that are not a whole message yet.
@@ -356,12 +337,7 @@ mod tests {
 
     #[test]
     fn header_layout_is_the_swift_one() {
-        let message = Message {
-            kind: Kind::Frame,
-            timestamp: 1.5,
-            is_keyframe: true,
-            payload: vec![9, 8, 7],
-        };
+        let message = Message { kind: Kind::Frame, timestamp: 1.5, is_keyframe: true, payload: vec![9, 8, 7] };
         let bytes = message.to_bytes().unwrap();
         assert_eq!(bytes.len(), HEADER_LENGTH + 3);
         assert_eq!(bytes[0], 1);
@@ -386,9 +362,7 @@ mod tests {
     #[test]
     fn reader_waits_splits_and_refuses_over_cap() {
         let a = Message::new(Kind::Ping, vec![1; 8]).to_bytes().unwrap();
-        let b = Message::new(Kind::Unknown(33), vec![2; 5])
-            .to_bytes()
-            .unwrap();
+        let b = Message::new(Kind::Unknown(33), vec![2; 5]).to_bytes().unwrap();
         let mut all = a.clone();
         all.extend_from_slice(&b);
         let mut reader = MessageReader::new(caps::MAX_CLIENT_PAYLOAD);
@@ -408,12 +382,6 @@ mod tests {
         let mut header = Message::new(Kind::PairRequest, vec![]).to_bytes().unwrap();
         header[10..14].copy_from_slice(&(5000u32).to_be_bytes());
         hostile.push(&header);
-        assert_eq!(
-            hostile.next_message(),
-            Err(ReadError::OverCap {
-                announced: 5000,
-                cap: 4096
-            })
-        );
+        assert_eq!(hostile.next_message(), Err(ReadError::OverCap { announced: 5000, cap: 4096 }));
     }
 }

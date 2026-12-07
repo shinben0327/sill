@@ -47,9 +47,7 @@ pub mod code {
 
     /// The check digit for `digits` (each 0–9).
     pub fn check_digit(digits: &[u8]) -> u8 {
-        digits
-            .iter()
-            .fold(0, |interim, &d| TABLE[usize::from(interim)][usize::from(d)])
+        digits.iter().fold(0, |interim, &d| TABLE[usize::from(interim)][usize::from(d)])
     }
 
     /// A fresh code: 11 random digits by rejection sampling (a byte of 250 or more is drawn again,
@@ -81,10 +79,7 @@ pub mod code {
     /// `input` as a code: spaces, no-break spaces and hyphens removed, exactly 12 ASCII digits,
     /// check digit valid.
     pub fn check(input: &str) -> Result<String, Problem> {
-        let kept: String = input
-            .chars()
-            .filter(|&c| c != ' ' && c != '-' && c != '\u{00A0}')
-            .collect();
+        let kept: String = input.chars().filter(|&c| c != ' ' && c != '-' && c != '\u{00A0}').collect();
         if kept.len() != LENGTH || !kept.bytes().all(|b| b.is_ascii_digit()) {
             return Err(Problem::Length);
         }
@@ -97,11 +92,7 @@ pub mod code {
 
     /// `"4829 1355 7208"`.
     pub fn grouped(code: &str) -> String {
-        code.as_bytes()
-            .chunks(4)
-            .map(|c| String::from_utf8_lossy(c).into_owned())
-            .collect::<Vec<_>>()
-            .join(" ")
+        code.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -136,53 +127,23 @@ pub mod proof {
     }
 
     /// proof_D, which the device sends in kind 19.
-    pub fn device_proof(
-        key: &[u8],
-        device_fingerprint: &[u8],
-        host_fingerprint: &[u8],
-    ) -> [u8; 32] {
-        hmac(
-            key,
-            &message("device", device_fingerprint, host_fingerprint),
-        )
-        .finalize()
-        .into_bytes()
-        .into()
+    pub fn device_proof(key: &[u8], device_fingerprint: &[u8], host_fingerprint: &[u8]) -> [u8; 32] {
+        hmac(key, &message("device", device_fingerprint, host_fingerprint)).finalize().into_bytes().into()
     }
 
     /// proof_M, which the host sends in kind 20.
     pub fn host_proof(key: &[u8], host_fingerprint: &[u8], device_fingerprint: &[u8]) -> [u8; 32] {
-        hmac(key, &message("mac", host_fingerprint, device_fingerprint))
-            .finalize()
-            .into_bytes()
-            .into()
+        hmac(key, &message("mac", host_fingerprint, device_fingerprint)).finalize().into_bytes().into()
     }
 
     /// The host's check of proof_D, in constant time.
-    pub fn is_valid_device_proof(
-        proof: &[u8],
-        key: &[u8],
-        device_fingerprint: &[u8],
-        host_fingerprint: &[u8],
-    ) -> bool {
-        hmac(
-            key,
-            &message("device", device_fingerprint, host_fingerprint),
-        )
-        .verify_slice(proof)
-        .is_ok()
+    pub fn is_valid_device_proof(proof: &[u8], key: &[u8], device_fingerprint: &[u8], host_fingerprint: &[u8]) -> bool {
+        hmac(key, &message("device", device_fingerprint, host_fingerprint)).verify_slice(proof).is_ok()
     }
 
     /// The device's check of proof_M, in constant time.
-    pub fn is_valid_host_proof(
-        proof: &[u8],
-        key: &[u8],
-        host_fingerprint: &[u8],
-        device_fingerprint: &[u8],
-    ) -> bool {
-        hmac(key, &message("mac", host_fingerprint, device_fingerprint))
-            .verify_slice(proof)
-            .is_ok()
+    pub fn is_valid_host_proof(proof: &[u8], key: &[u8], host_fingerprint: &[u8], device_fingerprint: &[u8]) -> bool {
+        hmac(key, &message("mac", host_fingerprint, device_fingerprint)).verify_slice(proof).is_ok()
     }
 }
 
@@ -282,22 +243,12 @@ impl PairLink {
     pub const NAME_LIMIT: usize = 64;
 
     /// A link, cleaning the name and keeping at most five addresses.
-    pub fn new(
-        fingerprint: [u8; 32],
-        secret: [u8; 16],
-        name: &str,
-        port: u16,
-        addresses: Vec<String>,
-    ) -> PairLink {
+    pub fn new(fingerprint: [u8; 32], secret: [u8; 16], name: &str, port: u16, addresses: Vec<String>) -> PairLink {
         let clean = crate::text::label(name, Self::NAME_LIMIT);
         PairLink {
             fingerprint,
             secret,
-            name: if clean.is_empty() {
-                "Mac".into()
-            } else {
-                clean
-            },
+            name: if clean.is_empty() { "Mac".into() } else { clean },
             port,
             addresses: addresses.into_iter().take(Self::MAX_ADDRESSES).collect(),
         }
@@ -315,10 +266,7 @@ impl PairLink {
             ("p", self.port.to_string()),
         ];
         items.extend(self.addresses.iter().map(|a| ("a", a.clone())));
-        let query: Vec<String> = items
-            .iter()
-            .map(|(k, v)| format!("{k}={}", escape(v)))
-            .collect();
+        let query: Vec<String> = items.iter().map(|(k, v)| format!("{k}={}", escape(v))).collect();
         format!("sill://pair?{}", query.join("&"))
     }
 }
@@ -351,10 +299,7 @@ mod tests {
     fn code_check_vectors() {
         assert_eq!(code::check("4829 1355 7208"), Ok("482913557208".into()));
         assert_eq!(code::check("4829-1355-7208"), Ok("482913557208".into()));
-        assert_eq!(
-            code::check("4829\u{00A0}1355\u{00A0}7208"),
-            Ok("482913557208".into())
-        );
+        assert_eq!(code::check("4829\u{00A0}1355\u{00A0}7208"), Ok("482913557208".into()));
         assert_eq!(code::check("4829 1355 720"), Err(code::Problem::Length));
         assert_eq!(code::check("4829 1355 72080"), Err(code::Problem::Length));
         assert_eq!(code::check("4829 1355 72O8"), Err(code::Problem::Length));
@@ -372,42 +317,22 @@ mod tests {
     fn proof_vectors() {
         let fp_mac = sha("mac");
         let fp_dev = sha("device");
-        assert_eq!(
-            hex::encode(fp_mac),
-            "348a629f5ceed032c3e8706ec47d9bfafb00fb4250b018dd965435ca50cb836e"
-        );
+        assert_eq!(hex::encode(fp_mac), "348a629f5ceed032c3e8706ec47d9bfafb00fb4250b018dd965435ca50cb836e");
         let k = proof::code_key("482913557208", &fp_mac).unwrap();
-        assert_eq!(
-            hex::encode(k),
-            "e9baf879a1cc4ac8b21554df480b6c1621671319107c91e7cb05d154f649d31d"
-        );
+        assert_eq!(hex::encode(k), "e9baf879a1cc4ac8b21554df480b6c1621671319107c91e7cb05d154f649d31d");
         let code_d = proof::device_proof(&k, &fp_dev, &fp_mac);
         let code_m = proof::host_proof(&k, &fp_mac, &fp_dev);
-        assert_eq!(
-            base64url::encode(&code_d),
-            "dk7PZj4vHsAxj--1u9Vg7ehSn8a1tWc0RCG46YpFVO8"
-        );
-        assert_eq!(
-            base64url::encode(&code_m),
-            "6BmGWC9XT8J8OY8phhq9bASgoSnoWpRxBeqZtvRrWmk"
-        );
+        assert_eq!(base64url::encode(&code_d), "dk7PZj4vHsAxj--1u9Vg7ehSn8a1tWc0RCG46YpFVO8");
+        assert_eq!(base64url::encode(&code_m), "6BmGWC9XT8J8OY8phhq9bASgoSnoWpRxBeqZtvRrWmk");
         let qr = [0x22u8; 16];
         let qr_d = proof::device_proof(&qr, &fp_dev, &fp_mac);
         let qr_m = proof::host_proof(&qr, &fp_mac, &fp_dev);
-        assert_eq!(
-            base64url::encode(&qr_d),
-            "AyZAJqNTU5nSKEaHx6RZOf0K5dOeygR_8JSrCV_gNOo"
-        );
-        assert_eq!(
-            base64url::encode(&qr_m),
-            "XAX-uZPsq_Ax8fvI_sV7Ex0a-ROi19rI-FW-ykPh9TE"
-        );
+        assert_eq!(base64url::encode(&qr_d), "AyZAJqNTU5nSKEaHx6RZOf0K5dOeygR_8JSrCV_gNOo");
+        assert_eq!(base64url::encode(&qr_m), "XAX-uZPsq_Ax8fvI_sV7Ex0a-ROi19rI-FW-ykPh9TE");
         assert!(proof::is_valid_device_proof(&qr_d, &qr, &fp_dev, &fp_mac));
         let mut flipped = qr_d;
         flipped[5] ^= 1;
-        assert!(!proof::is_valid_device_proof(
-            &flipped, &qr, &fp_dev, &fp_mac
-        ));
+        assert!(!proof::is_valid_device_proof(&flipped, &qr, &fp_dev, &fp_mac));
         assert!(!proof::is_valid_device_proof(&qr_m, &qr, &fp_dev, &fp_mac));
         assert!(proof::is_valid_host_proof(&code_m, &k, &fp_mac, &fp_dev));
         assert!(proof::code_key("48291355720", &fp_mac).is_none());
@@ -429,23 +354,12 @@ mod tests {
 
     #[test]
     fn pair_link_url() {
-        let link = PairLink::new(
-            [7; 32],
-            [9; 16],
-            "Tom & Jerry",
-            7455,
-            vec!["100.1.2.3".into(), "[fd7a::1]:7456".into()],
-        );
+        let link =
+            PairLink::new([7; 32], [9; 16], "Tom & Jerry", 7455, vec!["100.1.2.3".into(), "[fd7a::1]:7456".into()]);
         let url = link.url();
         assert!(url.starts_with("sill://pair?v=1&m="));
-        assert!(
-            url.contains("&n=Tom%20%26%20Jerry&p=7455&a=100.1.2.3&a=%5Bfd7a::1%5D:7456"),
-            "{url}"
-        );
+        assert!(url.contains("&n=Tom%20%26%20Jerry&p=7455&a=100.1.2.3&a=%5Bfd7a::1%5D:7456"), "{url}");
         assert!(url.contains(&format!("&k={}", base64url::encode(&[7; 32]))));
-        assert_eq!(
-            PairLink::new([0; 32], [0; 16], "\u{200B}", 1, vec![]).name,
-            "Mac"
-        );
+        assert_eq!(PairLink::new([0; 32], [0; 16], "\u{200B}", 1, vec![]).name, "Mac");
     }
 }
