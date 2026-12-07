@@ -113,6 +113,9 @@ impl Live {
     }
 }
 
+/// A stream Mutter ended this long before the screen read locked was ended by the lock screen.
+const ENDED_BY_LOCK: Duration = Duration::from_secs(5);
+
 /// A window's stream starts again at its new size once the size has been still this long, so a
 /// drag-resize makes one restart and not one per step.
 const RESIZE_SETTLE: Duration = Duration::from_millis(300);
@@ -207,6 +210,9 @@ pub struct Coordinator {
     /// The window that streamed when the screen locked (or that a launch would have picked
     /// meanwhile): it streams again after the unlock, if it is still there.
     comes_back: Option<u32>,
+    /// The window whose stream Mutter last ended, and when: GNOME's lock screen ends every capture
+    /// a moment before the witnesses say locked, and that window comes back after the unlock.
+    ended: Option<(u32, Instant)>,
     /// While the screen is locked, the installed apps and icons the devices last got, when a
     /// look found others meanwhile: the difference goes at the unlock.
     apps_withheld: Option<Apps>,
@@ -330,6 +336,7 @@ impl Coordinator {
             gate,
             lock,
             comes_back: None,
+            ended: None,
             apps_withheld: None,
             refused: HashMap::new(),
         }
@@ -500,7 +507,7 @@ impl Coordinator {
         self.clients.insert(client.handle.info.id, client);
         self.gate.set_devices(self.clients.len());
         self.take_thumbnails(); // the new device's bar fills now, not at the next pass
-        self.enforce_lock(); // locked: the lock screen or the placeholder streams for it
+        self.enforce_lock(false); // locked: the placeholder (or the lock screen) streams for it
     }
 
     /// Kind 18 to every device, issued now (`RemoteAccess.broadcastIfChanged`).
@@ -1073,14 +1080,16 @@ impl Coordinator {
     /// `docs/virtual-desktop-plan.md`); Mutter makes both (`RecordMonitor` per connector,
     /// `RecordVirtual`, [`Target::Virtual`]), and they come with M5.
     ///
-    /// Locked ([`lock::allowed`]), no window streams, and the Desktop is the lock screen (the
-    /// monitor) or, off console, the placeholder.
+    /// Locked ([`lock::allowed`]), no window streams, and the Desktop is the placeholder (or the
+    /// lock screen, where it can be captured).
     fn target(&self, source: StreamSource) -> Option<Target> {
         let allowed = lock::allowed(self.lock);
         match source {
             StreamSource::None {} => None,
             StreamSource::Window { .. } if !allowed.windows => None,
-            StreamSource::Desktop {} if !allowed.display => Some(Target::Placeholder),
+            StreamSource::Desktop {} if !allowed.display => {
+                Some(Target::Placeholder(self.lock.placeholder_words(&self.host.name()).unwrap_or_default()))
+            }
             StreamSource::Window { id } => self.catalog.get(id).map(|w| Target::Window {
                 key: w.key,
                 crop: Some(screen::window_crop(w.frame_offset, (w.width, w.height), w.scale)),
@@ -1160,7 +1169,7 @@ impl Coordinator {
             && lock::allowed(self.lock).pointer
             && matches!(target, Target::Monitor | Target::Window { .. });
         let picture = match target {
-            Target::Placeholder => Picture::Placeholder,
+            Target::Placeholder(_) => Picture::Placeholder,
             Target::Window { .. } => Picture::Window,
             Target::Monitor | Target::Virtual { .. } => Picture::Display,
         };
@@ -1320,6 +1329,11 @@ impl Coordinator {
             }
             CaptureEvent::Ended(why) => {
                 tracing::warn!("the stream ended: {why}");
+                // Perhaps the lock screen, which ends every capture: the witnesses are read now.
+                if let StreamSource::Window { id } = self.active {
+                    self.ended = Some((id, Instant::now()));
+                }
+                self.gate.look_now();
                 self.stop_stream();
                 self.nothing_streams();
                 self.broadcast_list();
@@ -1373,11 +1387,18 @@ impl Coordinator {
                     self.input.let_go(*id);
                 }
             }
-            if let StreamSource::Window { id } = self.active {
-                self.comes_back = Some(id);
+            // The window streaming, or the one whose stream the lock screen ended a moment ago.
+            let ended = self.ended.take().filter(|(_, at)| at.elapsed() < ENDED_BY_LOCK);
+            match (self.active, ended) {
+                (StreamSource::Window { id }, _) | (StreamSource::None {}, Some((id, _))) if !was.locked() => {
+                    self.comes_back = Some(id);
+                }
+                _ => {}
             }
             self.broadcast_list(); // the windows go now
-            self.enforce_lock();
+                                   // The placeholder's words follow the reading (locked, or another user's screen).
+            let words_changed = was.locked() && self.picture() == Some(Picture::Placeholder);
+            self.enforce_lock(words_changed);
         } else {
             self.after_unlock();
         }
@@ -1387,12 +1408,12 @@ impl Coordinator {
     /// way (it is put back, if this host sized it) to the Desktop, which is the lock screen, or
     /// off console the placeholder; with a device connected and nothing streaming, that too, so
     /// its keyframe replaces every device's last picture.
-    fn enforce_lock(&mut self) {
+    fn enforce_lock(&mut self, again: bool) {
         if !self.lock.locked() || self.clients.is_empty() {
             return;
         }
         let wanted = if lock::allowed(self.lock).display { Picture::Display } else { Picture::Placeholder };
-        if self.active == (StreamSource::Desktop {}) && self.picture() == Some(wanted) {
+        if !again && self.active == (StreamSource::Desktop {}) && self.picture() == Some(wanted) {
             return;
         }
         tracing::info!("the screen is locked: the Desktop streams {wanted:?}");

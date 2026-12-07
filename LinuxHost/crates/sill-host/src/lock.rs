@@ -12,11 +12,12 @@
 //! - **The effective reading** ([`Reader`]): a lock, and a change between the two locked readings,
 //!   at once; an unlock once every witness has said unlocked for [`SETTLE`]. The first reading with
 //!   every witness read is taken as it is.
-//! - **What each reading allows** ([`allowed`]): unlocked, everything; screen locked, the Desktop
-//!   (the lock screen itself, where a paired device types the password) and input from paired
-//!   sessions alone; off console nothing but a black placeholder, and no input.
-//! - **What leaves the host** ([`withheld`]): while locked no picture but the placeholder (and the
-//!   lock screen), no thumbnail, icon, app list, sound, clipboard, pointer or pointer shape.
+//! - **What each reading allows** ([`allowed`]): unlocked, everything; locked, nothing but a
+//!   placeholder that says so ([`placeholder_words`]), and no input. The Mac streams its lock
+//!   screen instead, where a paired device types the password; GNOME Shell cannot be captured
+//!   there ([`LOCK_SCREEN_STREAMS`]).
+//! - **What leaves the host** ([`withheld`]): while locked no picture but the placeholder, no
+//!   thumbnail, icon, app list, sound, clipboard, pointer or pointer shape.
 //! - **A device's requests** ([`decide`]), judged by the stricter of the reading at their arrival
 //!   and now, so nothing sent while locked acts after the unlock.
 //! - **What devices are shown** ([`list`]): the window list without windows, saying `locked` and,
@@ -62,12 +63,25 @@ impl Reading {
         match self {
             Reading::Unlocked => "Unlocked: this computer's screen is unlocked; devices see its windows again.",
             Reading::ScreenLocked => {
-                "Locked: this computer's screen is locked; devices see none of it until it is unlocked, and only a \
-                 paired device types at it."
+                "Locked: this computer's screen is locked; devices see none of it, and nothing they send is \
+                 posted, until it is unlocked here."
             }
             Reading::OffConsole => {
                 "Locked: another user, or the login screen, is on this computer's screen; devices see none of this \
                  session, and nothing they send is posted, until it is back."
+            }
+        }
+    }
+
+    /// What the placeholder shows while the reading is this one (none unlocked): the device
+    /// covers no picture for a locked screen, since a Mac streams its lock screen, so the
+    /// placeholder says it itself.
+    pub fn placeholder_words(self, name: &str) -> Option<String> {
+        match self {
+            Reading::Unlocked => None,
+            Reading::ScreenLocked => Some(format!("{name} is locked\nUnlock it at the computer to continue")),
+            Reading::OffConsole => {
+                Some(format!("Another user is on {name}'s screen\nThis session shows again when it is back"))
             }
         }
     }
@@ -248,10 +262,16 @@ pub struct Allowed {
 }
 
 /// Whether the lock screen streams while this session's screen is locked, so a device sees it
-/// and a paired device types the password there; else the placeholder. On, as on the Mac (its
-/// owner's choice of 2026-10-31). Off console the placeholder streams whatever this says: a
-/// capture from this session would show this session, never the other user's screen.
-pub const LOCK_SCREEN_STREAMS: bool = true;
+/// and a paired device types the password there; else the placeholder, and nobody types.
+///
+/// Off on GNOME, where it cannot be done: GNOME Shell inhibits remote access whenever its session
+/// mode does not allow screencasts, which its lock screen (`unlock-dialog`) does not (`main.js`,
+/// `_sessionUpdated`, GNOME Shell 50). Mutter then stops every ScreenCast and RemoteDesktop
+/// session, this host's included, and refuses new ones until the unlock; only a headless shell is
+/// spared. The Mac streams its lock screen (its owner's choice of 2026-10-31). Off console the
+/// placeholder streams whatever this says: a capture from this session would show this session,
+/// never the other user's screen.
+pub const LOCK_SCREEN_STREAMS: bool = false;
 
 /// What `r` allows.
 pub fn allowed(r: Reading) -> Allowed {
@@ -272,7 +292,7 @@ pub fn allowed(r: Reading) -> Allowed {
             clipboard: false,
             pointer: false,
             gestures: false,
-            input: Input::Paired,
+            input: if LOCK_SCREEN_STREAMS { Input::Paired } else { Input::Nobody },
         },
         Reading::OffConsole => Allowed {
             display: false,
@@ -475,6 +495,7 @@ pub struct Gate {
     reading: AtomicU8,
     devices: AtomicUsize,
     devices_changed: Notify,
+    look: Notify,
 }
 
 impl Default for Gate {
@@ -483,6 +504,7 @@ impl Default for Gate {
             reading: AtomicU8::new(Reading::OffConsole as u8),
             devices: AtomicUsize::new(0),
             devices_changed: Notify::new(),
+            look: Notify::new(),
         }
     }
 }
@@ -513,6 +535,16 @@ impl Gate {
     /// Waits for the count to change.
     pub async fn devices_changed(&self) {
         self.devices_changed.notified().await;
+    }
+
+    /// Asks the witnesses to be read now: a stream Mutter ended may be the lock screen coming up.
+    pub fn look_now(&self) {
+        self.look.notify_one();
+    }
+
+    /// Waits for [`Gate::look_now`].
+    pub async fn look_asked(&self) {
+        self.look.notified().await;
     }
 }
 
@@ -599,14 +631,16 @@ mod tests {
         assert!(unlocked.display && unlocked.windows && unlocked.apps && unlocked.clipboard);
         assert!(unlocked.pointer && unlocked.gestures && unlocked.input == Input::Everyone);
         let locked = allowed(Reading::ScreenLocked);
-        assert!(locked.display, "the lock screen streams");
+        assert_eq!(locked.display, LOCK_SCREEN_STREAMS, "the lock screen streams where it can be captured");
         assert!(!locked.windows && !locked.apps && !locked.clipboard && !locked.pointer && !locked.gestures);
-        assert_eq!(locked.input, Input::Paired);
+        let at_lock = if LOCK_SCREEN_STREAMS { Input::Paired } else { Input::Nobody };
+        assert_eq!(locked.input, at_lock);
         let away = allowed(Reading::OffConsole);
         assert!(!away.display && !away.windows && !away.apps && !away.clipboard && !away.pointer && !away.gestures);
         assert_eq!(away.input, Input::Nobody);
         assert!(takes_input(Reading::Unlocked, false));
-        assert!(takes_input(Reading::ScreenLocked, true) && !takes_input(Reading::ScreenLocked, false));
+        assert_eq!(takes_input(Reading::ScreenLocked, true), LOCK_SCREEN_STREAMS, "the owner, at a lock screen shown");
+        assert!(!takes_input(Reading::ScreenLocked, false));
         assert!(!takes_input(Reading::OffConsole, true));
     }
 
@@ -631,7 +665,11 @@ mod tests {
                 assert!(!withheld(kind, Some(Picture::Placeholder), r));
             }
         }
-        assert!(!withheld(Kind::Frame, Some(Picture::Display), ScreenLocked), "the lock screen");
+        assert_eq!(
+            withheld(Kind::Frame, Some(Picture::Display), ScreenLocked),
+            !LOCK_SCREEN_STREAMS,
+            "the lock screen"
+        );
         assert!(withheld(Kind::Frame, Some(Picture::Display), OffConsole), "this session's desktop, off console");
         assert!(!withheld(Kind::Frame, Some(Picture::Window), Unlocked));
     }
@@ -651,7 +689,11 @@ mod tests {
             assert_eq!(decide(Request::Other, r, false), Ok(()));
             assert_eq!(decide(Request::Input, r, false), Err(Refusal::Input));
         }
-        assert_eq!(decide(Request::Input, ScreenLocked, true), Ok(()), "the owner types the password");
+        assert_eq!(
+            decide(Request::Input, ScreenLocked, true).is_ok(),
+            LOCK_SCREEN_STREAMS,
+            "the owner types the password"
+        );
         assert_eq!(decide(Request::Input, OffConsole, true), Err(Refusal::Input));
         for request in [window, Request::Launch, Request::Gesture, Request::ClipboardText, Request::Input] {
             assert_eq!(decide(request, Unlocked, false), Ok(()));
@@ -664,7 +706,7 @@ mod tests {
     #[test]
     fn a_locked_list_has_no_windows_and_says_why() {
         let full = WindowList {
-            mac_name: "Legion".into(),
+            mac_name: "Desk".into(),
             windows: vec![sill_protocol::messages::WindowInfo {
                 id: 3,
                 title: "Notes".into(),
@@ -683,7 +725,7 @@ mod tests {
         let locked = list(full.clone(), Reading::ScreenLocked);
         assert!(locked.windows.is_empty() && locked.clipboard.is_none());
         assert_eq!((locked.locked, locked.off_console), (Some(true), None));
-        assert_eq!((locked.mac_name.as_str(), locked.key_repeat, locked.gestures), ("Legion", Some(1), Some(1)));
+        assert_eq!((locked.mac_name.as_str(), locked.key_repeat, locked.gestures), ("Desk", Some(1), Some(1)));
         let json = String::from_utf8(sill_protocol::messages::encode(&locked)).unwrap();
         assert!(json.contains("\"locked\":true") && !json.contains("offConsole"), "{json}");
         let away = list(full, Reading::OffConsole);
@@ -696,11 +738,20 @@ mod tests {
     fn what_streams_is_set_right_when_changes_coalesce() {
         use Reading::{OffConsole, ScreenLocked, Unlocked};
         assert!(reconciles(ScreenLocked, Some(Picture::Window)) && reconciles(OffConsole, Some(Picture::Window)));
-        assert!(!reconciles(ScreenLocked, Some(Picture::Display)), "the lock screen");
+        assert_eq!(reconciles(ScreenLocked, Some(Picture::Display)), !LOCK_SCREEN_STREAMS, "the lock screen");
         assert!(reconciles(OffConsole, Some(Picture::Display)));
         assert!(reconciles(Unlocked, Some(Picture::Placeholder)));
         assert!(!reconciles(Unlocked, Some(Picture::Window)) && !reconciles(Unlocked, Some(Picture::Display)));
         assert!(!reconciles(OffConsole, Some(Picture::Placeholder)) && !reconciles(OffConsole, None));
+    }
+
+    #[test]
+    fn the_placeholder_says_why() {
+        assert_eq!(Reading::Unlocked.placeholder_words("Desk"), None);
+        let locked = Reading::ScreenLocked.placeholder_words("Desk").unwrap();
+        let away = Reading::OffConsole.placeholder_words("Desk").unwrap();
+        assert!(locked.starts_with("Desk is locked"), "{locked}");
+        assert!(away.contains("Another user") && locked != away);
     }
 
     #[test]

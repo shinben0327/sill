@@ -242,7 +242,11 @@ fn main() -> Result<()> {
 }
 
 async fn run(store: Store, args: RunArgs) -> Result<()> {
-    let ask_as_device = std::env::var_os("SILL_TEST_ASK_AS_DEVICE").is_some();
+    // TEST ONLY, and only in debug builds: it loosens a pairing rule (asks from this machine).
+    let ask_as_device = cfg!(debug_assertions) && std::env::var_os("SILL_TEST_ASK_AS_DEVICE").is_some();
+    if ask_as_device {
+        tracing::warn!("SILL_TEST_ASK_AS_DEVICE: pairing asks from this machine are judged as a device's (TEST ONLY)");
+    }
     let host = Host::load_with(store, ask_as_device)?;
     let config = host.config();
     tracing::info!(

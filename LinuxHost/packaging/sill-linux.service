@@ -1,0 +1,18 @@
+# A systemd user unit for the Sill Linux host: it runs while you are logged in to GNOME.
+#   cp packaging/sill-linux.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now sill-linux.service
+# Adjust ExecStart if sill-linux is not in ~/.cargo/bin.
+
+[Unit]
+Description=Sill Linux host (serves the Sill iPhone and iPad app)
+Documentation=https://github.com/Saffsanity/sill/tree/linux-host/LinuxHost
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service
+
+[Service]
+ExecStart=%h/.cargo/bin/sill-linux run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

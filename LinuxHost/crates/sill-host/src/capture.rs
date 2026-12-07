@@ -171,6 +171,8 @@ const STILL_FPS: i32 = 2;
 pub const STILL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 /// The placeholder's bitrate: a black frame needs next to nothing.
 const STILL_BITRATE: u32 = 500_000;
+/// The placeholder's background, ARGB: a dark grey, as GNOME's lock screen without a picture.
+const STILL_BACKGROUND: u32 = 0xFF1D_1D20;
 
 /// A running capture-and-encode pipeline.
 #[derive(Debug)]
@@ -317,13 +319,21 @@ impl Pipeline {
         Pipeline::encode(chain, encoder, settings.bitrate, settings.fps, settings.prioritize_speed, events)
     }
 
-    /// The placeholder that stands for a locked screen ([`crate::lock`]): a black still of
-    /// `width`×`height` pixels, a frame every [`STILL_INTERVAL`] (so a keyframe asked for comes
-    /// within one), encoded as any stream is. No capture runs.
-    pub fn still(width: u32, height: u32, encoder: Encoder, events: mpsc::Sender<CaptureEvent>) -> Result<Pipeline> {
+    /// The placeholder that stands for a locked screen ([`crate::lock`]): a dark still of
+    /// `width`×`height` pixels with `words` in the middle (plain, without the `textoverlay`
+    /// element), a frame every [`STILL_INTERVAL`] (so a keyframe asked for comes within one),
+    /// encoded as any stream is. No capture runs.
+    pub fn still(
+        width: u32,
+        height: u32,
+        words: &str,
+        encoder: Encoder,
+        events: mpsc::Sender<CaptureEvent>,
+    ) -> Result<Pipeline> {
         init()?;
         let src = gst::ElementFactory::make("videotestsrc")
-            .property_from_str("pattern", "black")
+            .property_from_str("pattern", "solid-color")
+            .property("foreground-color", STILL_BACKGROUND)
             .property("is-live", true)
             .build()?;
         let caps = gst::Caps::builder("video/x-raw")
@@ -332,9 +342,26 @@ impl Pipeline {
             .field("framerate", gst::Fraction::new(STILL_FPS, 1))
             .build();
         let filter = gst::ElementFactory::make("capsfilter").property("caps", caps).build()?;
-        let convert = gst::ElementFactory::make("videoconvert").build()?;
+        let mut chain = vec![src, filter];
+        if !words.is_empty() {
+            // Pango's points: a line about a thirteenth of the height, readable on a phone.
+            let points = (height / 66).clamp(8, 40);
+            match gst::ElementFactory::make("textoverlay")
+                .property("text", words)
+                .property("font-desc", format!("Sans {points}"))
+                .property_from_str("valignment", "center")
+                .property_from_str("halignment", "center")
+                .property_from_str("line-alignment", "center")
+                .property("shaded-background", false)
+                .build()
+            {
+                Ok(text) => chain.push(text),
+                Err(e) => tracing::debug!("the placeholder has no words (no textoverlay: {e})"),
+            }
+        }
+        chain.push(gst::ElementFactory::make("videoconvert").build()?);
         #[allow(clippy::cast_sign_loss)] // a positive constant
-        Pipeline::encode(vec![src, filter, convert], encoder, STILL_BITRATE, STILL_FPS as u32, true, events)
+        Pipeline::encode(chain, encoder, STILL_BITRATE, STILL_FPS as u32, true, events)
     }
 
     /// Adds the encoder, the parser and the sink after `chain`, and starts it all.

@@ -7,7 +7,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 ### 2026-12-06
 - Read the wire (Sources/StreamProtocol), the compatibility floor and the Mac host's session code;
   wrote docs/linux-host-plan.md. Decided Rust + Mutter's private ScreenCast/RemoteDesktop APIs.
-- Machine: Ubuntu 26.04, GNOME 50 (Wayland only), RTX 4060, `nvh265enc` and `pipewiresrc`
+- Development machine: Ubuntu 26.04, GNOME 50 (Wayland only), an NVIDIA GPU, `nvh265enc` and `pipewiresrc`
   present; GStreamer *development* headers are not installed yet (needed from M2:
   `libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`).
 
@@ -15,7 +15,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 - `sill-host`: store, config, TLS (rustls + aws-lc-rs: the post-quantum hybrid key exchange that
   current iOS offers, X25519 otherwise), origin policy, doors, pairing window, sessions,
   coordinator, Avahi advertising, D-Bus control (`io.github.saffsanity.SillLinux`), terminal QR.
-- Ran for real: Avahi registers `"Desk"` `_sill._tcp`; `busctl --user call … OpenPairing`
+- Ran for real: Avahi registers the host's name as `_sill._tcp`; `busctl --user call … OpenPairing`
   shows a code and QR. `avahi-browse` (avahi-utils) is not installed here.
 - rustls's client-certificate verifier cannot see the ALPN, so the door reads the ClientHello
   first (LazyConfigAcceptor) and builds a per-connection config whose verifier knows it.
@@ -35,9 +35,8 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   Annex B from kinds 0/1 as a device does; GStreamer's nvh265dec decodes it (Main profile).
 - `tests/loopback.rs`: a fake screen checks kind 0 → keyframe → deltas, kind 44, stop on None and
   on the last device leaving; `--ignored` runs the same through Mutter and NVENC.
-- Built without the GStreamer -dev packages through a pkg-config shim in the scratchpad
-  (`.pc` files pointing at the runtime libraries); installing
-  `libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` makes it unnecessary.
+- Building needs the GStreamer -dev packages (`libgstreamer1.0-dev
+  libgstreamer-plugins-base1.0-dev`) for their pkg-config files.
 
 ### 2026-12-06 — M3 built (input; waiting for the iPhone)
 - `keys.rs` (pure): HID usage → evdev (Linux's own hid-input table); a shortcut's flags become
@@ -51,7 +50,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   key until its up). The window list now says `keyRepeat: 1`.
 - `scripts/headless-test.sh`: `gnome-shell --headless --virtual-monitor 1280x800` on a bare
   private session bus with a key-file settings backend, plus `scripts/input-probe.py`; nothing
-  appears on the user's screen and their input is untouched. Both GNOME tests pass there.
+  appears on the developer's screen and their input is untouched. Both GNOME tests pass there.
 
 ### 2026-12-06 — M4 started: the window service
 - `gnome-extension/sill-linux@saffsanity.github.io`: exports `io.github.saffsanity.SillLinux.Shell1`
@@ -88,7 +87,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   against `$XDG_CURRENT_DESKTOP`, `TryExec`; localized `Name`), sorted by name; icons through the
   theme chain (gsettings' theme, its `Inherits`, hicolor, pixmaps), any context folder, the
   smallest PNG of at least 64 px else an SVG, rendered to 64 px PNGs with resvg/tiny-skia (pure
-  Rust, no system library). On this machine: 81 apps, 80 with icons, 110–190 ms.
+  Rust, no system library). On the development machine: 81 apps, 80 with icons, 110–190 ms.
 - The coordinator looks at start and again when a device joins after a minute; new icons and a
   changed list go to every device. `sill-linux apps [--icons DIR]` shows what devices get.
 
@@ -155,7 +154,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   `fdk-aac` crate, which builds the library from its source and has `Mpeg4EnhancedLowDelay`. FFmpeg's
   own AAC encoder and `voaacenc` make AAC-LC only. libfdk-aac's license is free but not
   GPL-compatible, and Debian files it as non-free (patents): for a project meant to be published
-  that is the user's call, asked 2026-12-07.
+  that is the maintainer's call (decided below).
 
 ### 2026-12-07 — M5: the pointer, gestures, key repeat
 - The pointer as the Mac does it (`pointer.rs`): with the extension, the ScreenCast stream leaves
@@ -213,13 +212,13 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 - `sill-linux remote [on [--port N]|off|internet on|off|address-name NAME]`: over D-Bus to a running
   host (`RemoteStatus`, `SetRemoteAccess`, `SetInternetAccess`, `SetAddressName`), or saved to
   `config.toml`; then how it stands and the addresses in dial order.
-- Tested: the parser table, the address list on this laptop's own interfaces (Wi-Fi with a
+- Tested: the parser table, the address list on the development machine's own interfaces (Wi-Fi with a
   temporary IPv6, Tailscale, a multipass bridge, docker), carrier NAT, the cap, the /proc parsers,
   tailscaled's JSON, NAT-PMP answers; over loopback a device pairs at the remote door through a
   window opened here, the door closes when the window is used, a home session gets kind 18 again
   when Remote Access turns on, a remote session is told `remoteOff` when it turns off, and a paired
   device that dials the door during a window is told `remoteOff`. A real host toggled over D-Bus
-  listened on its port, listed `workstation.tail1234.ts.net`, the Tailscale addresses and the Wi-Fi.
+  listened on its port, listed the MagicDNS name, the Tailscale addresses and the Wi-Fi.
 - Not checked: a real device connecting through Tailscale (iPhone test), and a router that answers
   NAT-PMP (this one does not).
 
@@ -255,7 +254,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   the screen, a device joining meanwhile, and the unlock (the window back, not raised; the late
   device's icons and apps; everyone typing again). The placeholder through NVENC (455-byte
   keyframe) and x265 (3,689 bytes), with a keyframe on request (`tests/placeholder.rs`, ignored:
-  it needs an encoder). A real host on scratch state read this laptop's locked screen
+  it needs an encoder). A real host on scratch state read the development machine's locked screen
   (`LockedHint` true, shield up) and followed the test file to off console and back.
 - Not checked: an unlock seen live (the screen was locked by its owner, and is never touched by
   a test), GNOME's unlock prompt taking keys from Mutter's remote-desktop input, a fast user switch
@@ -276,7 +275,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 - Without a pointer motion the window under the pointer has no pointer focus, and scrolls and
   clicks go nowhere.
 - A headless shell's Wayland socket appears after its ScreenCast interface; wait for both. With
-  the user's settings, a fresh shell may open a modal dialog (the welcome tour) that takes focus:
+  the developer's own settings, a fresh shell may open a modal dialog (the welcome tour) that takes focus:
   the harness uses its own settings.
 - `notify::is-active` does not always fire for a window active from its first frame; the probe
   says READY on `map` instead.
@@ -296,18 +295,18 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 - `Meta.CursorTracker.get_sprite()` is null in a headless shell until the pointer first crosses a
   window (the desktop background never set one there); it is visible all along. The tracker's
   texture pixels times `get_scale()` are logical pixels, as GNOME's screenshot UI uses it.
-- Tailscale's MagicDNS name is not always the host name: this machine is `Desk` but
-  `workstation.tail1234.ts.net` (renamed in the admin console), so the Mac's guess fails here.
+- Tailscale's MagicDNS name is not always the host name: a machine renamed in the
+  Tailscale admin console has a MagicDNS name unlike its host name, so the Mac's guess fails.
   tailscaled's local API (`/run/tailscale/tailscaled.sock`, `GET /localapi/v0/status`, world
   readable for status) gives the real one.
 - `position-invalidated` fires on every pointer move in Mutter 50 (`track_position` is gone), so
   the extension throttles it and connects it only while watched.
 - GNOME exposes the lock twice: logind's `LockedHint` on the user's graphical session (which
-  GNOME Shell sets) and `org.gnome.ScreenSaver.GetActive` (the shield; both read true on this
-  laptop while locked). A process started from a terminal is in no logind session of its own
+  GNOME Shell sets) and `org.gnome.ScreenSaver.GetActive` (the shield; both read true
+  while locked). A process started from a terminal is in no logind session of its own
   (`XDG_SESSION_ID` unset, its scope under user@.service), so the session to read is
   `/org/freedesktop/login1/user/self`'s `Display`, the fallback GNOME Shell uses too. So the
-  headless test shell is never locked: its `SetLockedHint` could land on the user's real session.
+  headless test shell is never locked: its `SetLockedHint` could land on the developer's real session.
 
 ### 2026-12-06 — M0 done
 - `LinuxHost/` workspace: `sill-protocol` (framing, video, blobs, messages, identity, pairing,
@@ -320,7 +319,92 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 
 ### 2026-12-07 — Decision: sound's encoder
 
-The user chose the vendored `fdk-aac` crate behind an optional cargo feature (`sound`, off by
+The maintainer chose the vendored `fdk-aac` crate behind an optional cargo feature (`sound`, off by
 default). The default build carries no non-free code; a build with `--features sound` encodes
 AAC-ELD for kind 43. Next: implement it after the Desktop's stops, or sooner if the iPhone test
 goes well.
+
+### 2026-12-07 — The first iPhone test, and GNOME's lock screen
+
+The App Store app paired and streamed. Locking the screen showed a black picture, and the stream
+came back only a while after the unlock. The cause is GNOME Shell's: `main.js`'s `_sessionUpdated`
+calls `inhibit_remote_access()` whenever the session mode has no `allowScreencast`, and the
+`unlock-dialog` mode has none (GNOME Shell 50; a headless shell is exempt, which is why the
+headless tests never saw it). Mutter then closes every ScreenCast and RemoteDesktop session and
+refuses new ones until the unlock, so the lock screen can be neither captured nor typed at.
+
+- `lock::LOCK_SCREEN_STREAMS` is now false: at a locked screen the Desktop is the placeholder and
+  nobody types. The device covers no picture for a locked screen (a Mac streams its lock
+  screen), so the placeholder says it itself: a dark still with "<name> is locked" drawn by
+  `textoverlay` (plain if the element is missing), or that another user is on the screen.
+- Mutter ends the stream a moment before the witnesses say locked, so the window that streamed
+  was lost by the time the lock was seen. A stream's end now asks the console task to look at
+  once (`Gate::look_now`), and the window whose stream ended within `ENDED_BY_LOCK` (5 s) of the
+  lock comes back after the unlock. The loopback test plays it in that order.
+
+### 2026-12-07 — Handover
+
+This part of the work moves to another working session. It finished:
+
+- `32dd849f`: GNOME's lock screen can't be streamed, so a placeholder says the computer is locked.
+  The window that was streaming comes back after the unlock (see the section above).
+- `d384295b`: docs and fixtures readied for publishing. The README gained a quick start,
+  requirements, network ports, security, limitations and troubleshooting. The systemd user unit is
+  in `packaging/`. Fixtures were scrubbed, and `SILL_TEST_ASK_AS_DEVICE` now works in debug builds
+  only.
+
+What the first iPhone test asked for, and where each request stands:
+
+- **Apps search doesn't work.** Open. The iOS app filters the drawer itself
+  (`AppDrawer.matches`, a case-insensitive substring match on names from kind 2 and kind 5);
+  the host sends nothing for a search. `sill-linux apps` lists about 80 apps with good names. It
+  needs a description from the maintainer: no results, the field not taking text, or typed keys
+  going to the computer instead.
+- **Which features to test.** Done: README "Things to try from the device".
+- **The lock screen.** Done in `32dd849f`. The lock screen itself can never be shown or typed at
+  on GNOME.
+- **`sill-linux: command not found`.** Documented: install with `cargo install --locked
+  --path crates/sill-host` into `~/.cargo/bin`, or use `cargo run --release -- <command>`. The
+  binary hasn't been installed on the maintainer's machine yet.
+- **Missing features, compared with the iPhone app's code.** Surveyed; none built yet. Every
+  host message kind the app knows (StreamMessage.swift, 0 to 47) is handled except these:
+  - Menus (24 `macMenu`, 25 `pressMenuItem`, 27 `fetchMenu`): the streamed app's menu bar.
+    GNOME apps rarely have one. Options: GTK's exported GMenuModel (`org.gtk.Menus`, path from
+    MetaWindow's `gtk_menubar_object_path`), or a synthesized menu of standard shortcuts
+    (Edit: Undo, Cut, Copy, Paste, Select All; File: New Window, Close; Quit).
+  - The Desktop's stops (47 `nextDisplay`, list fields `desktopDisplays`, `desktopDisplay`,
+    `desktopDisplayNames`, `desktopVirtual`): each monitor, then the Virtual Desktop sized to the
+    device. Next on the plan.
+  - Sound (43): the vendored `fdk-aac` behind the `sound` feature, as decided.
+  - Host setting `opensAppsOnVirtualDesktop` (HostSettings.swift): comes with the Virtual Desktop.
+  - The off-console view (`offConsoleView`, docs/off-console-plan.md): not possible on GNOME.
+    An inactive session's Mutter loses the display and renders nothing.
+  - Worth checking: idle and screen blanking while a device streams. GNOME may blank the
+    monitor and stop painting; the Mac's counterpart is DisplayWake.
+  - Kinds 29–31, 33–42, 45 and 46 belong to unmerged upstream pull requests; skip them.
+- **A separate agent reviewing whether the code is fit to publish.** Done; verdict "ready after
+  fixes". Fixed in `d384295b`: the real tailnet, IPs, host name and interface in fixtures and docs;
+  the README gaps; the test switch. Still open, and the maintainer must decide:
+  - Commit metadata: a real name and personal email on all commits, plus the `Claude-Session`
+    trailers. Keep, or rewrite to a noreply address and strip them before the first push.
+  - The namespace: the extension UUID `sill-linux@saffsanity.github.io`, the D-Bus names
+    `io.github.saffsanity.SillLinux*`, and the URLs in `Cargo.toml` and `metadata.json` claim
+    upstream's identity. They should move to the maintainer's own GitHub namespace, which needs
+    their handle.
+  - The public name ("Sill" is upstream's product name; an unofficial notice is in the README now).
+  - The extension's license: there's no SPDX header. Apache-2.0 isn't GPLv2-compatible; GNOME
+    extensions are usually GPL-2.0-or-later. A dual "Apache-2.0 OR GPL-2.0-or-later" is suggested.
+  - Not yet done: a Linux CI workflow (fmt, clippy, test, `cargo deny`) with a `deny.toml` that
+    keeps fdk-aac out of default builds; disabling upstream's macOS workflows in the fork; a NOTICE
+    or README line that this is a derived work (README line added); the `cargo doc` warnings (an
+    ambiguous `[pointer]` link in lib.rs, `<app>` in main.rs:89); `docs/LAYOUT.md` not listing
+    `LinuxHost/`.
+
+Learned from the iPhone test:
+
+- The App Store app pairs, lists windows and streams against this host unmodified.
+- GNOME Shell inhibits remote access at its lock screen (`unlock-dialog` has no
+  `allowScreencast`). Mutter ends every capture and input session then, a moment before
+  `LockedHint` is set. A headless shell is exempt, so only a real session shows this.
+- The app shows no cover for a locked screen (it expects the lock screen's picture), only for
+  another user. That's why the placeholder carries its own words.

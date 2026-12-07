@@ -258,6 +258,8 @@ struct FakeScreen {
     input: Arc<RecordingSink>,
     /// Whether each start left the pointer out of the picture.
     pointer_apart: std::sync::Mutex<Vec<bool>>,
+    /// The last start's events, to end its stream as Mutter would.
+    events: std::sync::Mutex<Option<mpsc::Sender<CaptureEvent>>>,
 }
 
 struct FakeRunning {
@@ -340,7 +342,8 @@ impl Screen for FakeScreen {
         let wanted = request.wanted;
         self.running.fetch_add(1, Ordering::SeqCst);
         let running = Arc::clone(&self.running);
-        let input = (request.target != Target::Placeholder).then(|| Arc::clone(&self.input));
+        let input = (!matches!(request.target, Target::Placeholder(_))).then(|| Arc::clone(&self.input));
+        *self.events.lock().unwrap() = Some(events.clone());
         Box::pin(async move {
             let want_keyframe = Arc::new(AtomicBool::new(false));
             let wants = Arc::clone(&want_keyframe);
@@ -1391,7 +1394,7 @@ async fn lock(t: &TestHost, r: sill_host::lock::Reading) {
 }
 
 #[tokio::test]
-async fn a_locked_screen_shows_nothing_of_itself_and_only_its_owner_types_at_it() {
+async fn a_locked_screen_shows_nothing_of_itself_and_nobody_types_at_it() {
     use sill_host::lock::Reading;
     let screen = Arc::new(FakeScreen::default());
     let notes = window(77, "Notes — Text Editor", "org.gnome.TextEditor");
@@ -1420,31 +1423,37 @@ async fn a_locked_screen_shows_nothing_of_itself_and_only_its_owner_types_at_it(
     list_where(&mut owner_link, &mut owner_in, |l| l.active == StreamSource::Window { id: 1 }).await;
     assert!(matches!(screen.targets.lock().unwrap().last(), Some(Target::Window { key: 77, .. })));
 
-    // The screen locks: the list loses its windows and says so; the lock screen streams.
+    // The screen locks as GNOME locks it: Mutter ends the stream (its lock screen stops every
+    // capture), then the witnesses say locked. The list loses its windows and says so, and the
+    // placeholder streams, saying it.
+    let ender = screen.events.lock().unwrap().clone().unwrap();
+    ender.send(CaptureEvent::Ended("the session was closed".into())).await.unwrap();
+    list_where(&mut owner_link, &mut owner_in, |l| l.active == StreamSource::None {}).await;
     lock(&t, Reading::ScreenLocked).await;
     for (tls, reader) in [(&mut owner_link, &mut owner_in), (&mut guest_link, &mut guest_in)] {
         let list = list_where(tls, reader, |l| l.locked == Some(true) && l.active == StreamSource::Desktop {}).await;
         assert!(list.windows.is_empty() && list.off_console.is_none() && list.clipboard.is_none());
     }
-    assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Monitor), "the lock screen");
-    assert!(!*screen.pointer_apart.lock().unwrap().last().unwrap(), "its pointer in its picture");
+    let words = |target: Option<&Target>| match target {
+        Some(Target::Placeholder(words)) => words.clone(),
+        other => panic!("not the placeholder: {other:?}"),
+    };
+    let locked_words = words(screen.targets.lock().unwrap().last());
+    assert!(locked_words.contains("is locked"), "{locked_words}");
     loop {
         let m = until(&mut owner_link, &mut owner_in, Kind::Frame).await;
         if m.is_keyframe {
-            break; // the lock screen's picture, and input aims at it
+            break; // the placeholder's picture
         }
     }
-    screen.input.take(4).await; // the new virtual devices' warm-up
 
-    // Only the owner types the password: the guest's click is dropped.
-    guest_link.write_all(&click(true)).await.unwrap();
-    guest_link.write_all(&click(false)).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    owner_link.write_all(&click(true)).await.unwrap();
-    owner_link.write_all(&click(false)).await.unwrap();
-    let taken = screen.input.take(3).await;
-    assert_eq!(taken.len(), 3, "the owner's motion and click alone: {taken:?}");
-    assert!(matches!(taken[0], Action::Motion { .. }));
+    // Nobody types at it, the owner neither: GNOME's lock screen takes no remote input.
+    for link in [&mut guest_link, &mut owner_link] {
+        link.write_all(&click(true)).await.unwrap();
+        link.write_all(&click(false)).await.unwrap();
+    }
+    let taken = screen.input.take(1).await;
+    assert!(taken.is_empty(), "nothing typed at the lock screen: {taken:?}");
 
     // A window and a launch: refused. The window list comes back to say what streams.
     let starts = screen.starts.load(Ordering::SeqCst);
@@ -1457,11 +1466,13 @@ async fn a_locked_screen_shows_nothing_of_itself_and_only_its_owner_types_at_it(
     assert_eq!(screen.starts.load(Ordering::SeqCst), starts, "no window streams");
     assert!(desktop.launched.lock().unwrap().is_empty(), "no app opens");
 
-    // Another user takes the screen: the placeholder streams and nobody types, the owner neither.
+    // Another user takes the screen: the placeholder starts again with its words, and nobody types.
     lock(&t, Reading::OffConsole).await;
     let list = list_where(&mut owner_link, &mut owner_in, |l| l.off_console == Some(true)).await;
     assert!(list.windows.is_empty() && list.locked == Some(true));
-    assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Placeholder));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let away_words = words(screen.targets.lock().unwrap().last());
+    assert!(away_words.contains("Another user"), "{away_words}");
     owner_link.write_all(&click(true)).await.unwrap();
     owner_link.write_all(&click(false)).await.unwrap();
 

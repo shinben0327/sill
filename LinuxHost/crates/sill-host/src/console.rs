@@ -11,7 +11,8 @@
 //!
 //! Each is read afresh at every look, within [`READ_BOUND`]; one that does not answer counts as
 //! locked. A look happens at start, at any signal from either (logind's `PropertiesChanged`, the
-//! shield's `ActiveChanged`, GNOME Shell coming or going on the bus), when a settle ends, every
+//! shield's `ActiveChanged`, GNOME Shell coming or going on the bus), when the coordinator asks (a
+//! stream Mutter ended: the lock screen stops every capture), when a settle ends, every
 //! [`lock::POLL`] while a device is connected (or the test file is named), and every
 //! [`IDLE_POLL`] otherwise.
 //!
@@ -227,6 +228,7 @@ pub async fn run(host: Arc<Host>, events: mpsc::Sender<Event>) {
         tokio::select! {
             () = buses.next_signal() => {}
             () = gate.devices_changed() => {}
+            () = gate.look_asked() => {}
             () = tokio::time::sleep(poll) => {}
             () = settle => {}
         }

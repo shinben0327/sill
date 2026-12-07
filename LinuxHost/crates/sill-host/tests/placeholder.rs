@@ -1,4 +1,4 @@
-//! The placeholder that stands for a locked screen, through the real encoder: a black still that
+//! The placeholder that stands for a locked screen, through the real encoder: a dark still that
 //! starts with parameter sets and a keyframe, and answers a keyframe request within a frame.
 //! Needs GStreamer and an HEVC encoder, but no desktop.
 
@@ -17,10 +17,11 @@ async fn next(rx: &mut mpsc::Receiver<CaptureEvent>) -> sill_protocol::video::Ac
 
 #[tokio::test]
 #[ignore = "needs GStreamer and an HEVC encoder"]
-async fn the_placeholder_is_a_black_still_with_keyframes_on_request() {
+async fn the_placeholder_is_a_still_with_keyframes_on_request() {
     let encoder = Encoder::best().expect("an encoder");
     let (tx, mut rx) = mpsc::channel(8);
-    let pipeline = Pipeline::still(1706, 1066, encoder, tx).expect("the still starts");
+    let pipeline = Pipeline::still(1706, 1066, "Desk is locked\nUnlock it at the computer to continue", encoder, tx)
+        .expect("the still starts");
     let first = next(&mut rx).await;
     assert!(first.is_keyframe && first.parameter_sets.is_some(), "it starts with a keyframe");
     assert_eq!(pipeline.size(), Some((1706, 1066)));

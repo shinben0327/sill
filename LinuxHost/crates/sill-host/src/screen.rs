@@ -29,9 +29,10 @@ pub enum Target {
         /// Pixels.
         height: u32,
     },
-    /// The placeholder that stands for a locked screen ([`crate::lock`]): a black still with the
-    /// primary monitor's shape. Nothing is captured, and input goes nowhere.
-    Placeholder,
+    /// The placeholder that stands for a locked screen ([`crate::lock`]): a dark still with the
+    /// primary monitor's shape and these words in the middle. Nothing is captured, and input goes
+    /// nowhere.
+    Placeholder(String),
     /// One window.
     Window {
         /// Mutter's window ID.
@@ -240,12 +241,12 @@ impl Screen for GnomeScreen {
                 Target::Window { key, crop, scale } => {
                     (mutter::Source::Window(key), None, crop, scale, crop.map(|c| (c.width, c.height)))
                 }
-                Target::Placeholder => {
+                Target::Placeholder(words) => {
                     // The monitor's shape, from Mutter's display settings (no capture); 1280×800
                     // when it does not say.
                     let size = monitor.area.map(|a| (a.width, a.height));
                     let (width, height) = crate::lock::placeholder_size(size);
-                    let pipeline = Pipeline::still(width, height, encoder, events)?;
+                    let pipeline = Pipeline::still(width, height, &words, encoder, events)?;
                     return Ok(Box::new(StillRunning { pipeline, ran: request.wanted }) as Box<dyn Running>);
                 }
             };

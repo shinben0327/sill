@@ -619,13 +619,10 @@ mod tests {
     #[test]
     fn proc_files() {
         let inet6 = "00000000000000000000000000000001 01 80 10 80       lo\n\
-                     2a02aa11b503c6008005d36236abddde 03 40 00 01  wlp2s0\n\
+                     20010db8000100028005d36236abddde 03 40 00 01  wlp2s0\n\
                      fe80000000000000d50e7e1b2454ad6d 03 40 20 80  wlp2s0\n";
         let flags = parse_if_inet6(inet6);
-        assert_eq!(
-            flags[&("wlp2s0".into(), "2001:db8:1:2:8005:d362:36ab:ddde".parse().unwrap())],
-            IFA_F_TEMPORARY
-        );
+        assert_eq!(flags[&("wlp2s0".into(), "2001:db8:1:2:8005:d362:36ab:ddde".parse().unwrap())], IFA_F_TEMPORARY);
         assert_eq!(flags.len(), 3);
         let route = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
                      wlp2s0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
@@ -645,7 +642,7 @@ mod tests {
     #[test]
     fn magic_dns_from_tailscaled_or_the_guess() {
         let status: serde_json::Value = serde_json::from_str(
-            r#"{"Self":{"DNSName":"Ubuntu.tail1234.ts.net.","TailscaleIPs":["100.64.0.7","fd7a:115c:a1e0::7"]},
+            r#"{"Self":{"DNSName":"Workstation.tail1234.ts.net.","TailscaleIPs":["100.64.0.7","fd7a:115c:a1e0::7"]},
                 "CurrentTailnet":{"MagicDNSEnabled":true}}"#,
         )
         .unwrap();
@@ -662,7 +659,7 @@ mod tests {
 
         let domains = search_domains("nameserver 127.0.0.53\nsearch lan tail1234.ts.net.\n");
         assert_eq!(domains, ["lan", "tail1234.ts.net."]);
-        assert_eq!(guess_name("Desk\n", &domains).as_deref(), Some("legionslim7.tail1234.ts.net"));
+        assert_eq!(guess_name("Desk\n", &domains).as_deref(), Some("desk.tail1234.ts.net"));
         assert_eq!(guess_name("box", &["lan".into()]), None, "no tailnet domain");
     }
 

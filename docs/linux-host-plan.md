@@ -36,8 +36,8 @@ backend can implement the same traits, §3.3); running without a logged-in GNOME
   `org.gnome.Mutter.ScreenCast` (record a window, a monitor, or a **virtual monitor** of any size)
   and `org.gnome.Mutter.RemoteDesktop` (absolute pointer, buttons, smooth scroll, keysyms and
   keycodes, touch, clipboard). Frames arrive as PipeWire streams.
-- The machine this starts on has an RTX 4060: NVENC HEVC via GStreamer `nvh265enc` is installed
-  and works (`gst-inspect-1.0 nvh265enc`), with `x265enc` as the software fallback.
+- HEVC encoders through GStreamer: NVENC (`nvh265enc`) on NVIDIA, VA-API (`vah265enc`) on Intel
+  and AMD, and `x265enc` as the software fallback.
 
 ## 3. Architecture
 
@@ -175,7 +175,7 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 - [x] Pairing window: code + QR in the terminal and a desktop notification, `qr`/`code`/`ask`/`cancel`, tries and expiry; `sill-linux pair` over D-Bus (`host.rs`, `ui.rs`, `control.rs`)
 - [x] Session: hello, catalog (2, 16, 18, 4, 5), ping/pong, ticks, settings changes, frame pacing, goodbye (`session.rs`, `coordinator.rs`)
 - [x] Rust test device: pairs (ask → typed code) and runs a session against the host over loopback (`tests/loopback.rs`)
-- [ ] **iPhone test 1**: the App Store app finds, pairs and shows the (empty) window list
+- [x] **iPhone test 1**: the App Store app finds, pairs and shows the window list (2026-12-07)
 
 ### M2 — first picture
 - [x] Mutter ScreenCast + RemoteDesktop linked session: monitor, window, virtual monitor (`mutter.rs`)
@@ -183,7 +183,7 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 - [x] Keyframe on demand (kind 44, new viewer, re-asked if unanswered), the Mac's frame pacing, running stream in kind 16 (`coordinator.rs`)
 - [x] `sill-linux check-video [--dump FILE]`; a fake screen and a real GNOME test through a session (`tests/loopback.rs`)
 - [ ] The Desktop's stops: every monitor, then the Virtual Desktop sized to the device (`RecordVirtual` works; DesktopDisplays.swift, docs/virtual-desktop-plan.md) — moved to M5
-- [ ] **iPhone test 2**: the Desktop streams
+- [x] **iPhone test 2**: the Desktop streams (2026-12-07)
 
 ### M3 — input
 - [x] Mutter RemoteDesktop: pointer, buttons, finger scrolling with its finish, keys, typed text including Unicode (`input.rs`, `keys.rs`)
@@ -202,10 +202,10 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 ### M5 — parity features
 - [x] Host settings (16/17): quality, sharpness (Standard scales down), frame rate (fastest device, held to the refresh rate), Prioritize speed; Send Audio kept with a note until sound (`quality.rs`)
 - [x] Clipboard (32) via Mutter's remote-desktop clipboard, text both ways, the Mac's rules (`clipboard.rs`); closed while the screen is locked
-- [ ] Sound (43) AAC-ELD from the PipeWire monitor. Wire done (`sill-protocol::audio`, the Swift vectors). Encoder decided by the user (2026-12-07): the vendored `fdk-aac` crate behind an optional cargo feature (`sound`), off by default, so the default build has no non-free code; without it Send Audio stays a setting with a note
+- [ ] Sound (43) AAC-ELD from the PipeWire monitor. Wire done (`sill-protocol::audio`, the Swift vectors). Encoder decided (2026-12-07): the vendored `fdk-aac` crate behind an optional cargo feature (`sound`), off by default, so the default build has no non-free code; without it Send Audio stays a setting with a note
 - [x] The pointer drawn on devices: left out of the picture, its shape (14) and where it is (26) by the Mac's rules, through extension version 2 (`pointer.rs`); gestures (28) as GNOME's overview, app grid, workspaces and a Show Desktop (`gesture.rs`); held keys repeat (Wayland clients) and stop when a device goes quiet, checked end to end
 - [x] Remote door (`remote.rs`): runs while Remote Access is on or a pairing window opened here is up, never another port, retried every 30 s; `remoteOff`/`internetOff`/`busy`; kind 18 with the addresses (`reach.rs`: MagicDNS from tailscaled, VPN, LAN, and with the internet switch the address name, NAT-PMP router address, a stable IPv6), sent again when it changes; `sill-linux remote on|off|internet|address-name` (D-Bus or `config.toml`); the strict address parser (`sill-protocol::address`, the Swift table)
-- [x] Locked screen (`lock.rs`, `console.rs`): the Mac's three readings from logind (`Active`, `LockedHint`) and GNOME's screen shield, an unknown counting as locked, the 2 s settle; the list without windows saying `locked`/`offConsole`, a window giving way to the Desktop (the lock screen; off console a black still, `Pipeline::still`) and coming back after the unlock; no thumbnails, icons, apps, clipboard, pointer, gestures, launches; input from paired devices only at the lock screen; the pairing ask answers `locked`; the gate in each session's reader and writer; `SILL_TEST_LOCKED_FILE`
+- [x] Locked screen (`lock.rs`, `console.rs`): the Mac's three readings from logind (`Active`, `LockedHint`) and GNOME's screen shield, an unknown counting as locked, the 2 s settle; the list without windows saying `locked`/`offConsole`, a window giving way to the Desktop (a still that says why, `Pipeline::still`: GNOME Shell stops every capture and remote input at its lock screen) and coming back after the unlock; no thumbnails, icons, apps, clipboard, pointer, gestures, launches; no input; the pairing ask answers `locked`; the gate in each session's reader and writer; `SILL_TEST_LOCKED_FILE`
 
 ### M6 — ship
 - [ ] systemd user service, install script, docs for users (LinuxHost/README.md)

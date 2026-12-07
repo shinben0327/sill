@@ -4,15 +4,69 @@ A host for **GNOME on Wayland** that the Sill app for iPhone and iPad connects t
 to Sill for Mac: find it at home or through your own VPN, pair it with a QR code or a 12-digit
 code, then stream the desktop or single windows and use them from the device.
 
-> Status: early development. Pairing, sessions, streaming the primary monitor or a single window
-> (sized to the device and put back afterwards), input (pointer, scrolling, keys, typed text,
-> held keys repeating), the pointer drawn on the device with its shape, trackpad gestures, a
-> window's buttons, thumbnails, the installed apps with their icons, host settings, the
-> clipboard, Remote Access (through Tailscale or another VPN) and the locked screen work; the
-> rest of the parity features (sound, the Virtual Desktop, more than one monitor) are being built
-> milestone by milestone. See [docs/linux-host-plan.md](../docs/linux-host-plan.md) for the plan and the
-> checklist, and [docs/steps/2026-12-06-linux-host.md](../docs/steps/2026-12-06-linux-host.md)
-> for the work log.
+> **Unofficial.** This Linux host is a community port and is not made, endorsed or supported by
+> the makers of Sill. Report its problems here, not to Sill's support. The iOS app is used as
+> released, unmodified.
+
+> Status: early development, used daily on one machine. Pairing, streaming the monitor or a
+> single window (sized to the device and put back afterwards), input (pointer, scrolling, keys,
+> typed text, held keys repeating), the pointer drawn on the device with its shape, trackpad
+> gestures, a window's buttons, thumbnails, the installed apps with their icons, host settings,
+> the clipboard, Remote Access (through Tailscale or another VPN) and the locked screen work.
+> Not yet: sound, the Virtual Desktop, more than one monitor, the app menus. The design and
+> its checklist are in [docs/linux-host-plan.md](../docs/linux-host-plan.md); the findings along
+> the way in [docs/steps/2026-12-06-linux-host.md](../docs/steps/2026-12-06-linux-host.md).
+
+## Quick start
+
+```
+# 1. Build dependencies (Ubuntu/Debian; see Requirements for Fedora and Arch)
+sudo apt install build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+    gstreamer1.0-pipewire gstreamer1.0-plugins-bad avahi-daemon
+
+# 2. Build and install `sill-linux` into ~/.cargo/bin (on your PATH with rustup)
+cargo install --locked --path crates/sill-host
+
+# 3. The GNOME Shell extension (windows, the pointer, gestures); then log out and back in
+sill-linux extension install
+
+# 4. Check that this desktop can be streamed, then run the host
+sill-linux check-video
+sill-linux run --pair
+```
+
+`run --pair` opens a pairing window: the terminal shows a 12-digit code and a QR code, and a
+notification shows the code. In Sill on the iPhone or iPad, this computer appears under the
+computers nearby; tap it and type the code, or scan the QR code with Add a Mac. Later pairings:
+`sill-linux pair` while the host runs. `sill-linux devices` lists paired devices and
+`sill-linux remove <name>` unpairs one. Without installing, `cargo run --release -- <command>`
+does the same from this directory.
+
+### Run it at login
+
+```
+mkdir -p ~/.config/systemd/user
+cp packaging/sill-linux.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now sill-linux.service
+journalctl --user -u sill-linux -f      # its log
+```
+
+The unit starts with the graphical session and stops with it. Pair with `sill-linux pair`; the
+code shows in a notification.
+
+### Things to try from the device
+
+- The window list and its thumbnails; tap a window to stream it (sized to the device's screen,
+  put back when it stops), or the Desktop button for the whole monitor.
+- Tap, drag, two-finger scroll, the keyboard (⌘ is Control by default), held keys repeating.
+- Three- and four-finger gestures: the overview, workspaces, the app grid (see below).
+- A window's long-press menu: close, minimize, full screen.
+- The Apps drawer: open apps, and All apps to launch one; its first window streams.
+- Settings: quality, sharpness, frame rate, Prioritize speed.
+- Copy on one side, paste on the other (Share Clipboard on the device).
+- Lock the computer: the picture says it is locked; unlock it and the window comes back.
+- Away from home over Tailscale, once `sill-linux remote on` (see Remote Access).
 
 ## Layout
 
@@ -22,19 +76,39 @@ code, then stream the desktop or single windows and use them from the device.
 | `crates/sill-host/` | The host library and the `sill-linux` binary. |
 | `gnome-extension/` | The GNOME Shell extension: windows, the pointer, gestures ([its README](gnome-extension/README.md)). |
 | `scripts/` | The headless GNOME test harness and its probe window. |
+| `packaging/` | A systemd user unit. |
 
 ## Requirements
 
-- Ubuntu 26.04 or another distribution with GNOME 50+ on Wayland (Mutter's ScreenCast and
-  RemoteDesktop D-Bus APIs), PipeWire and Avahi.
-- Rust 1.85 or newer.
-- For video: GStreamer 1.24+ with `pipewiresrc` (gstreamer1.0-pipewire) and an HEVC encoder:
-  `nvh265enc` on NVIDIA or `vah265enc` on Intel/AMD (gstreamer1.0-plugins-bad), or `x265enc` in
-  software (gstreamer1.0-plugins-ugly). To build: `libgstreamer1.0-dev
-  libgstreamer-plugins-base1.0-dev`.
-- For windows, the pointer's shape and gestures: the GNOME Shell extension, `sill-linux extension
+- GNOME 48 to 50 on Wayland (Mutter's ScreenCast and RemoteDesktop D-Bus APIs), PipeWire and
+  Avahi. Developed on Ubuntu 26.04 with GNOME 50; other desktops are not supported.
+- Rust 1.85 or newer, a C compiler, `pkg-config` and the GStreamer development files (the TLS
+  library, aws-lc-rs, builds C code; on some platforms it also wants `cmake`).
+- GStreamer 1.24+ with `pipewiresrc` and an HEVC encoder: `nvh265enc` on NVIDIA or `vah265enc`
+  on Intel/AMD (plugins-bad), or `x265enc` in software (plugins-ugly). Encoders are GStreamer
+  plugins loaded at run time; `x265enc` is GPL, and NVENC needs NVIDIA's driver. The host binary
+  stays Apache-2.0 either way.
+- The GNOME Shell extension, for windows, the pointer's shape and gestures: `sill-linux extension
   install`, then log out and in once (again after an update that raises its version). Without it
   devices see the Desktop and no windows, and the pointer is drawn into the picture.
+
+| | Build | Run |
+|---|---|---|
+| Ubuntu, Debian | `build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev` | `gstreamer1.0-pipewire gstreamer1.0-plugins-bad` (`gstreamer1.0-plugins-ugly` for x265), `avahi-daemon` |
+| Fedora | `gcc pkgconf-pkg-config gstreamer1-devel gstreamer1-plugins-base-devel` | `pipewire-gstreamer gstreamer1-plugins-bad-free` (x265 from RPM Fusion), `avahi` |
+| Arch | `base-devel gstreamer gst-plugins-base` | `gst-plugin-pipewire gst-plugins-bad` (`gst-plugins-ugly` for x265), `avahi` |
+
+### Network
+
+Devices find the host with Bonjour (mDNS, UDP 5353) and connect to its home port, which is any
+free port unless `sill-linux run --port <n>` fixes one; Remote Access listens on TCP 7455. With a
+firewall on (Ubuntu's `ufw` is off by default), allow them, for example:
+
+```
+sudo ufw allow 5353/udp
+sudo ufw allow 7454/tcp      # and run the host with --port 7454
+sudo ufw allow 7455/tcp      # only for Remote Access, best only on the VPN's interface
+```
 
 ## Build, test, run
 
@@ -84,7 +158,7 @@ max_fps = 60               # 60 or 120; held to the fastest device and the monit
 bitrate = 15000000         # bits per second at 60 fps (120 fps gets twice as many)
 capture_scale = 2.0        # 2: the screen's own pixels ("Retina"); 1: one per logical pixel ("Standard")
 prioritize_speed = false   # the encoder's fastest preset
-send_audio = false         # kept for when sound comes (M5)
+send_audio = false         # kept for when sound comes
 
 [input]
 command_key = "control"    # a device's ⌘: "control" (⌘C copies) or "super"
@@ -128,13 +202,16 @@ anyone's attempts.
 
 ### A locked screen
 
-While the screen is locked, devices see nothing of this session but the lock screen itself, as
-with a Mac: the window list loses its windows (the device covers its picture and says why), a
-streamed window gives way to the Desktop, and thumbnails, icons, the app list, the clipboard,
-the pointer, gestures and app launches stop. Only a paired device types, so that you can type
-your password from your phone (whether GNOME's unlock prompt takes it is still to be tried). When another user (or the login screen) has the seat, the
-Desktop is a black still and nobody types. About two seconds after the unlock everything comes
-back, and the window that streamed at the lock streams again.
+While the screen is locked, devices see nothing of this session: the window list loses its
+windows (the app's drawer says the computer is locked), a streamed window gives way to the
+Desktop, which shows a dark picture saying the computer is locked (or that another user is on
+its screen), and thumbnails, icons, the app list, the clipboard, the pointer, gestures and app
+launches stop. About two seconds after the unlock everything comes back, and the window that
+streamed at the lock streams again.
+
+Unlike a Mac, the lock screen itself cannot be shown or typed at from a device: GNOME Shell
+stops every screen capture and remote input session while it is locked (only a headless GNOME
+Shell is spared), so unlock it at the computer.
 
 The host reads logind (`LockedHint`, and whether its session has the seat) and GNOME Shell's
 screen shield; one that cannot be read counts as locked. `SILL_TEST_LOCKED_FILE=<path>` (`1`
@@ -146,6 +223,42 @@ stream again (a fraction of a second), as on the Mac. The software encoder (x265
 60 fps at Standard sharpness.
 
 `SILL_LINUX_ENCODER=nvenc|vaapi|x265` forces a video encoder; `RUST_LOG=sill_host=debug` logs more.
+
+For tests only: `SILL_TEST_LOCKED_FILE` (above), and in debug builds `SILL_TEST_ASK_AS_DEVICE`,
+which judges pairing asks from this machine as a device's (as `SILL_TEST_ASK_AS_DEVICE` on the
+Mac).
+
+## Security
+
+- Every session is TLS 1.3 with both keys pinned. At home only paired devices get a session
+  unless `require_pairing = false`; from away (Remote Access) only paired devices, always.
+- Pairing needs the code shown on this computer (typed, or in the QR code), within five minutes
+  and five tries. A device asking to pair from the network only makes the host show its code.
+- A paired device can see the screen, type and click, use the clipboard (if shared), launch apps
+  and close, minimize or arrange windows: what a person at the computer can do in this session.
+  `sill-linux remove` revokes one.
+- The host's D-Bus control (`sill-linux pair`, `remote`, `cancel`) is on the session bus, so
+  only your own processes reach it. The identity and pairing keys are in
+  `$XDG_CONFIG_HOME/sill-linux/` with mode 0600 and are never logged.
+
+## Known limitations
+
+- The lock screen cannot be shown on or unlocked from a device (GNOME stops screen capture and
+  remote input while locked); unlock at the computer.
+- Sound, the Virtual Desktop, more than one monitor and the app menus are not there yet.
+- GNOME shows its screen-sharing indicator while a device streams or shares the clipboard.
+- Another user's session (fast user switching) is never shown, as on a Mac by default.
+
+## Troubleshooting
+
+- **`sill-linux: command not found`**: install it (`cargo install --locked --path
+  crates/sill-host`, into `~/.cargo/bin`), or use `cargo run --release -- <command>` here.
+- **The device doesn't list the computer**: check `avahi-daemon` runs and the firewall (above);
+  both must be on the same network, or use Remote Access.
+- **No windows on the device, only the Desktop**: the extension isn't active; run
+  `sill-linux extension status`, and log out and in after installing it.
+- **A black or frozen picture**: `sill-linux check-video` says which encoder runs and why;
+  `SILL_LINUX_ENCODER=x265` forces the software one. `RUST_LOG=sill_host=debug` logs more.
 
 ## Rules for this directory
 
@@ -161,4 +274,6 @@ stream again (a fraction of a second), as on the Mac. The software encoder (x265
 
 ## License
 
-Apache-2.0, as the rest of the repository.
+Apache-2.0, as the rest of the repository. This directory is a derived work of
+[Sill](https://github.com/Saffsanity/sill) (the wire format and policies mirror its Swift
+sources); see the repository's LICENSE.
