@@ -21,12 +21,13 @@ use zbus::zvariant::OwnedValue;
 pub const EXTENSION_UUID: &str = "sill-linux@saffsanity.github.io";
 
 /// The interface version this host speaks (the extension's `Version` property).
-pub const EXTENSION_VERSION: u32 = 2;
+pub const EXTENSION_VERSION: u32 = 4;
 
 /// The extension's files, as `install` writes them.
-pub const EXTENSION_FILES: [(&str, &str); 2] = [
+pub const EXTENSION_FILES: [(&str, &str); 3] = [
     ("metadata.json", include_str!("../../../gnome-extension/sill-linux@saffsanity.github.io/metadata.json")),
     ("extension.js", include_str!("../../../gnome-extension/sill-linux@saffsanity.github.io/extension.js")),
+    ("indicator.js", include_str!("../../../gnome-extension/sill-linux@saffsanity.github.io/indicator.js")),
 ];
 
 #[zbus::proxy(
@@ -284,6 +285,39 @@ pub fn write_extension(dir: &Path) -> Result<PathBuf> {
 trait ShellExtensions {
     fn enable_extension(&self, uuid: &str) -> zbus::Result<bool>;
     fn get_extension_info(&self, uuid: &str) -> zbus::Result<HashMap<String, OwnedValue>>;
+    /// GNOME's switch for every extension the user installed (the Extensions app's main switch).
+    #[zbus(property)]
+    fn user_extensions_enabled(&self) -> zbus::Result<bool>;
+}
+
+/// The command that turns GNOME's switch for user extensions back on.
+pub const USER_EXTENSIONS_ON: &str = "gsettings set org.gnome.shell disable-user-extensions false";
+
+/// Why the extension does not run, when GNOME Shell can say: every user extension switched off,
+/// the extension not installed, not enabled, or failed. `None` when it cannot tell.
+pub async fn why_not_running() -> Option<String> {
+    let connection = zbus::Connection::session().await.ok()?;
+    let extensions = ShellExtensionsProxy::new(&connection).await.ok()?;
+    if extensions.user_extensions_enabled().await == Ok(false) {
+        return Some(format!(
+            "GNOME has every extension you installed switched off (the Extensions app's main switch), this \
+             host's too: turn them on in the Extensions app, or run `{USER_EXTENSIONS_ON}`"
+        ));
+    }
+    let info = extensions.get_extension_info(EXTENSION_UUID).await.ok()?;
+    if info.is_empty() {
+        return Some("the extension is not installed: run `sill-linux extension install`, then log out and in".into());
+    }
+    let number = |key: &str| info.get(key).and_then(|v| f64::try_from(v).ok());
+    let enabled = info.get("enabled").and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
+    let error = info.get("error").and_then(|v| <&str>::try_from(v).ok()).unwrap_or("").to_owned();
+    Some(match number("state") {
+        _ if !enabled => "the extension is installed but not enabled: run `sill-linux extension install`".into(),
+        // GNOME Shell's ExtensionState: 3 ERROR, 4 OUT_OF_DATE.
+        Some(s) if (s - 3.0).abs() < 0.5 => format!("the extension failed to start: {error}"),
+        Some(s) if (s - 4.0).abs() < 0.5 => "the extension does not support this GNOME Shell version".into(),
+        _ => "the extension is enabled but not loaded yet: log out and in".into(),
+    })
 }
 
 /// What installing found.
@@ -294,6 +328,9 @@ pub enum Installed {
     /// The files are in place and enabled; GNOME Shell on Wayland loads a new extension at the
     /// next login.
     AfterLogin,
+    /// Installed and enabled, but GNOME has every user extension switched off
+    /// ([`USER_EXTENSIONS_ON`] turns them on).
+    UserExtensionsOff,
 }
 
 /// Installs this binary's extension for the user and enables it.
@@ -310,6 +347,9 @@ pub async fn install() -> Result<Installed> {
         Ok(shell) => shell.proxy.version().await.is_ok_and(|v| v >= EXTENSION_VERSION),
         Err(_) => false,
     };
+    if !running && extensions.user_extensions_enabled().await == Ok(false) {
+        return Ok(Installed::UserExtensionsOff);
+    }
     Ok(if running { Installed::Running } else { Installed::AfterLogin })
 }
 

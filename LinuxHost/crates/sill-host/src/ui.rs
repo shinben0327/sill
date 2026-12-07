@@ -22,6 +22,12 @@ pub fn qr_text(text: &str) -> Option<String> {
     )
 }
 
+/// The QR code of `text` as an SVG document (dark on white), for the status menu.
+pub fn qr_svg(text: &str) -> Option<String> {
+    let code = QrCode::new(text.as_bytes()).ok()?;
+    Some(code.render::<qrcode::render::svg::Color<'_>>().min_dimensions(256, 256).quiet_zone(true).build())
+}
+
 #[zbus::proxy(
     interface = "org.freedesktop.Notifications",
     default_service = "org.freedesktop.Notifications",

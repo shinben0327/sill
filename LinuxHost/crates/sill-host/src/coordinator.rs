@@ -46,6 +46,12 @@ use crate::thumbnails::{self, Schedule};
 
 /// A device may ask for a keyframe (kind 44) at most this often.
 const KEYFRAME_REQUEST_SPACING: Duration = Duration::from_secs(1);
+/// How long after the sound failed to start, or ended by itself, it is tried again.
+const SOUND_RETRY: Duration = Duration::from_secs(10);
+/// Unwritten sound messages a session may hold before new ones are dropped (the Mac's
+/// `audioCapHome` and `audioCapRemote`: 1 s, and 16 s for a slow remote link).
+const AUDIO_CAP_HOME: usize = 100;
+const AUDIO_CAP_REMOTE: usize = 1500;
 
 /// How long after a launch (kind 7) the app's first new window is streamed to the device that
 /// asked: an app that opens no window by then is left alone.
@@ -65,6 +71,8 @@ struct Client {
     last_keyframe_request: Option<Instant>,
     /// Its gestures of the last second ([`gesture::admits`]).
     gestures: Vec<Instant>,
+    /// The sound epoch whose format it has (kind 43).
+    audio_epoch: Option<u32>,
     /// It has the installed apps and their icons (a device that joins while the screen is
     /// locked gets them at the unlock).
     catalog_sent: bool,
@@ -135,6 +143,8 @@ enum Internal {
         result: anyhow::Result<Box<dyn Running>>,
     },
     Apps(Apps),
+    /// The monitors, from a look ([`Coordinator::look_for_displays`]).
+    Displays(Vec<crate::mutter::Display>),
     Thumbnail {
         id: u32,
         jpeg: Vec<u8>,
@@ -213,6 +223,19 @@ pub struct Coordinator {
     /// The window whose stream Mutter last ended, and when: GNOME's lock screen ends every capture
     /// a moment before the witnesses say locked, and that window comes back after the unlock.
     ended: Option<(u32, Instant)>,
+    /// The sound while it runs ([`crate::sound`]), its epoch and that epoch's format message.
+    sound: Option<crate::sound::Sound>,
+    sound_epoch: u32,
+    sound_format: Option<(u32, Message)>,
+    sound_tx: mpsc::Sender<crate::sound::SoundOut>,
+    sound_rx: Option<mpsc::Receiver<crate::sound::SoundOut>>,
+    /// When the sound last failed to start or ended by itself: it is tried again after
+    /// [`SOUND_RETRY`].
+    sound_failed: Option<Instant>,
+    /// The Desktop's stops ([`crate::displays`]), from the last look at the monitors.
+    stops: Vec<crate::displays::Stop>,
+    /// The stop a device stepped to (kind 47), by its key, while a device is connected.
+    desktop_choice: Option<String>,
     /// While the screen is locked, the installed apps and icons the devices last got, when a
     /// look found others meanwhile: the difference goes at the unlock.
     apps_withheld: Option<Apps>,
@@ -273,6 +296,27 @@ fn lock_request(message: &Message) -> Option<Request> {
     })
 }
 
+/// Whether a device plays the sound this host makes (its hello lists AAC-ELD).
+fn plays_sound(client: &Client) -> bool {
+    let offered = client.hello.as_ref().and_then(|h| h.audio.as_deref());
+    sill_protocol::audio::choose_codec(offered, &[sill_protocol::audio::AAC_ELD]).is_some()
+}
+
+/// The Virtual Desktop's size in pixels: the device's panel at its text scale, else its panel in
+/// points; at least 640×400 (grown in proportion), even sides. 1280×800 before a device says.
+fn virtual_size(viewport: Option<&Viewport>) -> (u32, u32) {
+    let Some(v) = viewport else { return (1280, 800) };
+    #[allow(clippy::cast_possible_truncation)] // the viewport's sides are held to sane ranges
+    let (w, h) = crate::fit::target(v).map_or((v.width, v.height), |(w, h)| (f64::from(w), f64::from(h)));
+    if !(w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0) {
+        return (1280, 800);
+    }
+    let grow = (640.0 / w).max(400.0 / h).max(1.0);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
+    let side = |x: f64| ((x * grow).round().clamp(64.0, 8192.0) as u32) & !1;
+    (side(w), side(h))
+}
+
 /// Every icon (kind 4), then the installed apps (kind 5).
 fn all_apps(apps: &Apps) -> Vec<Message> {
     changed_apps(&Apps::default(), apps)
@@ -298,6 +342,7 @@ impl Coordinator {
     pub fn new(host: Arc<Host>, desktop: Arc<dyn Desktop>, screen: Arc<dyn Screen>) -> Coordinator {
         let (capture_tx, capture_rx) = mpsc::channel(8);
         let (internal_tx, internal_rx) = mpsc::channel(8);
+        let (sound_tx, sound_rx) = mpsc::channel(64);
         let input = input::spawn(host.config().input.command_key);
         let (clipboard, clipboard_rx) = Hub::new(Arc::new(clipboard::NoBoard), false);
         let gate = host.gate();
@@ -337,6 +382,14 @@ impl Coordinator {
             lock,
             comes_back: None,
             ended: None,
+            sound: None,
+            sound_epoch: 0,
+            sound_format: None,
+            sound_tx,
+            sound_rx: Some(sound_rx),
+            sound_failed: None,
+            stops: Vec::new(),
+            desktop_choice: None,
             apps_withheld: None,
             refused: HashMap::new(),
         }
@@ -357,6 +410,7 @@ impl Coordinator {
         let mut capture = self.capture_rx.take().expect("run once");
         let mut internal = self.internal_rx.take().expect("run once");
         let mut clipboard = self.clipboard_rx.take().expect("run once");
+        let mut sound = self.sound_rx.take().expect("run once");
         let (windows_tx, mut windows) = mpsc::channel(8);
         let watch = self.desktop.watch(windows_tx);
         tokio::spawn(async move {
@@ -374,6 +428,11 @@ impl Coordinator {
                     Some(Event::Received(id, message, arrived)) => self.received(id, &message, arrived),
                     Some(Event::Left(id)) => self.left(id),
                     Some(Event::MacInfoChanged) => self.send_mac_info(),
+                    Some(Event::SettingsChanged) => {
+                        self.look_for_displays(); // the Virtual Desktop's switch
+                        self.requalify();
+                        self.publish_settings();
+                    }
                     Some(Event::LockChanged) => self.lock_changed(),
                     Some(Event::CutOff { reason, internet_only }) => self.cut_off(reason, internet_only),
                     Some(Event::Shutdown) => {
@@ -391,21 +450,24 @@ impl Coordinator {
                     self.send_clipboard(out);
                 }
                 _ = thumbnail_pass.tick() => self.take_thumbnails(),
+                Some(out) = sound.recv() => self.sound_out(out),
                 Some(work) = internal.recv() => match work {
                     Internal::Started { generation, result } => self.started(generation, result),
                     Internal::Apps(apps) => self.apps_found(apps),
+                    Internal::Displays(displays) => self.displays_found(&displays),
                     Internal::Thumbnail { id, jpeg } => self.thumbnail_taken(id, &jpeg),
                     Internal::ThumbnailsDone => self.thumbnails_busy = false,
                     Internal::Pointer { generation, event } => self.pointer_event(generation, event),
                 },
             }
+            self.follow_sound();
         }
         self.stop_stream();
     }
 
     /// The window list as devices are shown it at the lock's reading ([`lock::list`]).
     fn window_list(&self) -> WindowList {
-        let list = WindowList {
+        let mut list = WindowList {
             mac_name: self.host.name(),
             windows: self.catalog.infos(),
             active: self.active,
@@ -419,6 +481,14 @@ impl Coordinator {
             gestures: self.desktop.takes_gestures().then_some(messages::GESTURE_GENERATION),
             ..WindowList::default()
         };
+        if let Some((count, at, names, virtual_at)) =
+            crate::displays::fields(&self.stops, self.desktop_choice.as_deref(), self.lock.locked())
+        {
+            list.desktop_displays = Some(count);
+            list.desktop_display = Some(at);
+            list.desktop_display_names = Some(names);
+            list.desktop_virtual = virtual_at;
+        }
         lock::list(list, self.lock)
     }
 
@@ -438,18 +508,29 @@ impl Coordinator {
             }
             _ => None,
         };
+        let mut settings = config.stream.to_wire();
+        settings.virtual_desktop = Some(config.virtual_desktop);
+        let shown = matches!(self.active, StreamSource::Desktop {})
+            && crate::displays::shown(&self.stops, self.desktop_choice.as_deref())
+                == self.stops.iter().position(|s| *s == crate::displays::Stop::Virtual).unwrap_or(usize::MAX);
         HostSettingsState {
-            settings: config.stream.to_wire(),
+            settings,
             persistent: true,
             virtual_display_available: false,
             virtual_display_note: Some("Not available on Linux yet.".into()),
             software_encoder,
             stream,
             answering,
-            // Sound comes with M5; until then the switch is kept but nothing is sent.
-            audio_note: Some("Sound isn't sent from Linux yet.".into()),
+            audio_note: (!crate::sound::AVAILABLE)
+                .then(|| "This build of the Linux host sends no sound (built without the `sound` feature).".into()),
             session_paired: Some(self.host.is_paired(&client.handle.info.fingerprint)),
-            virtual_desktop_state: None,
+            virtual_desktop_state: Some(messages::VirtualDesktopState {
+                available: true,
+                note: None,
+                shown,
+                size: None,
+                hz: None,
+            }),
         }
     }
 
@@ -474,6 +555,7 @@ impl Coordinator {
             last_settings: None,
             last_keyframe_request: None,
             gestures: Vec::new(),
+            audio_epoch: None,
             catalog_sent: false,
         };
         let ok = client.handle.send_json(Kind::WindowList, &self.window_list())
@@ -499,7 +581,8 @@ impl Coordinator {
         if self.apps_looked.is_none_or(|t| t.elapsed() >= APPS_LOOK_AGAIN) {
             self.look_for_apps(); // an app installed since shows up a moment later
         }
-        // Joining a running stream: its picture starts at the next keyframe, asked for now.
+        self.look_for_displays(); // a monitor plugged in since is a stop
+                                  // Joining a running stream: its picture starts at the next keyframe, asked for now.
         if let Stream::Running(live) = &mut self.stream {
             client.handle.shared.streaming.store(true, std::sync::atomic::Ordering::Relaxed);
             live.ask_keyframe();
@@ -548,9 +631,11 @@ impl Coordinator {
         if let Some(client) = self.clients.remove(&id) {
             tracing::info!("session {id}: ended ({})", client.handle.info.peer);
         }
+        self.report_activity();
         self.gate.set_devices(self.clients.len());
         if self.clients.is_empty() {
             self.comes_back = None; // nothing comes back for the next device
+            self.desktop_choice = None; // and the next session begins on the primary monitor
         }
         if self.clients.is_empty() && !matches!(self.stream, Stream::Idle) {
             tracing::info!("no device left; the stream stops");
@@ -631,6 +716,7 @@ impl Coordinator {
                     self.input.event(id, Arc::clone(&client.handle.shared), event);
                 }
             }
+            Kind::NextDisplay if !arrived.locked() => self.next_display(id),
             Kind::Gesture => {
                 if let Some(g) = messages::decode::<TrackpadGesture>(&message.payload) {
                     if gesture::admits(&mut client.gestures, Instant::now()) {
@@ -1069,6 +1155,33 @@ impl Coordinator {
     fn broadcast_list(&mut self) {
         let payload = messages::encode(&self.window_list());
         self.clients.retain(|_, c| c.handle.send(Message::new(Kind::WindowList, payload.clone())));
+        self.report_activity();
+    }
+
+    /// Tells the host what it is doing, for the status menu: who is connected, what streams.
+    fn report_activity(&self) {
+        let mut clients: Vec<&Client> = self.clients.values().collect();
+        clients.sort_by_key(|c| c.handle.info.id);
+        let devices = clients
+            .iter()
+            .map(|c| {
+                let info = &c.handle.info;
+                let name = self.host.paired_device(&info.fingerprint).map_or_else(
+                    || c.hello.as_ref().and_then(|h| h.device.clone()).unwrap_or_else(|| "A device".to_owned()),
+                    |d| d.display_name().to_owned(),
+                );
+                crate::host::Connected { name, origin: info.origin.words().to_owned() }
+            })
+            .collect();
+        let streaming = match (&self.stream, self.active) {
+            (Stream::Idle, _) | (_, StreamSource::None {}) => None,
+            _ if self.picture() == Some(Picture::Placeholder) => Some("the locked screen's placeholder".to_owned()),
+            (_, StreamSource::Desktop {}) => Some("the Desktop".to_owned()),
+            (_, StreamSource::Window { id }) => {
+                Some(self.catalog.get(id).map_or_else(|| "a window".to_owned(), |w| w.title.clone()))
+            }
+        };
+        self.host.set_activity(crate::host::Activity { devices, streaming });
     }
 
     // MARK: The stream
@@ -1095,7 +1208,7 @@ impl Coordinator {
                 crop: Some(screen::window_crop(w.frame_offset, (w.width, w.height), w.scale)),
                 scale: w.scale,
             }),
-            StreamSource::Desktop {} => Some(Target::Monitor),
+            StreamSource::Desktop {} => Some(self.desktop_target()),
         }
     }
 
@@ -1167,11 +1280,11 @@ impl Coordinator {
         // Locked, the pointer is the lock screen's own, in its picture, and nothing of it is read.
         let pointer_apart = self.desktop.reports_pointer()
             && lock::allowed(self.lock).pointer
-            && matches!(target, Target::Monitor | Target::Window { .. });
+            && matches!(target, Target::Monitor(_) | Target::Window { .. });
         let picture = match target {
             Target::Placeholder(_) => Picture::Placeholder,
             Target::Window { .. } => Picture::Window,
-            Target::Monitor | Target::Virtual { .. } => Picture::Display,
+            Target::Monitor(_) | Target::Virtual { .. } => Picture::Display,
         };
         self.stream = Stream::Starting { generation, source, wanted, pointer_apart, picture };
         self.active = source;
@@ -1357,6 +1470,128 @@ impl Coordinator {
         }
     }
 
+    // MARK: The sound
+
+    /// Whether the sound should run: this build has it, Send Audio is on, something streams, the
+    /// screen is unlocked, and a connected device plays AAC-ELD.
+    fn sound_wanted(&self) -> bool {
+        crate::sound::AVAILABLE
+            && matches!(self.stream, Stream::Running(_))
+            && !self.lock.locked()
+            && self.clients.values().any(plays_sound)
+            && self.host.config().stream.send_audio
+    }
+
+    /// Starts or stops the sound to match [`Self::sound_wanted`] (after every event).
+    fn follow_sound(&mut self) {
+        match (self.sound_wanted(), self.sound.is_some()) {
+            (true, false) if self.sound_failed.is_none_or(|t| t.elapsed() >= SOUND_RETRY) => {
+                self.sound_epoch = (self.sound_epoch + 1) & 0xFFFF;
+                match crate::sound::Sound::start(self.sound_epoch, self.sound_tx.clone()) {
+                    Ok(sound) => {
+                        tracing::info!("sound: the desktop's, AAC-ELD 48 kHz stereo, epoch {}", self.sound_epoch);
+                        self.sound = Some(sound);
+                        self.sound_failed = None;
+                    }
+                    Err(e) => {
+                        tracing::warn!("sound: {e:#}");
+                        self.sound_failed = Some(Instant::now());
+                    }
+                }
+            }
+            (false, true) => {
+                tracing::info!("sound: stopped");
+                self.sound = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// What the sound made: the epoch's format, kept for devices that join it; a packet, to every
+    /// device that plays sound, the format first to one that has not had it.
+    fn sound_out(&mut self, out: crate::sound::SoundOut) {
+        use crate::sound::SoundOut;
+        match out {
+            SoundOut::Format { epoch, message } => self.sound_format = Some((epoch, message)),
+            SoundOut::Packet { epoch, message } => {
+                if self.sound.is_none() || epoch != self.sound_epoch {
+                    return;
+                }
+                let Some((format_epoch, format)) = &self.sound_format else { return };
+                for client in self.clients.values_mut().filter(|c| plays_sound(c)) {
+                    if client.audio_epoch != Some(epoch) {
+                        if *format_epoch != epoch {
+                            continue;
+                        }
+                        client.handle.shared.offer_audio(format.clone(), usize::MAX);
+                        client.audio_epoch = Some(epoch);
+                    }
+                    let cap = match client.handle.info.origin {
+                        crate::origin::Origin::Vpn | crate::origin::Origin::Internet => AUDIO_CAP_REMOTE,
+                        _ => AUDIO_CAP_HOME,
+                    };
+                    client.handle.shared.offer_audio(message.clone(), cap);
+                }
+            }
+            SoundOut::Ended(why) => {
+                tracing::warn!("sound: ended: {why}");
+                self.sound = None;
+                self.sound_failed = Some(Instant::now());
+            }
+        }
+    }
+
+    // MARK: The Desktop's stops
+
+    /// Looks at the monitors again (at the start, when a device joins, at a step, when the
+    /// settings change); the stops follow when the look comes back.
+    fn look_for_displays(&self) {
+        let internal = self.internal_tx.clone();
+        let look = self.screen.displays();
+        tokio::spawn(async move {
+            let _ = internal.send(Internal::Displays(look.await)).await;
+        });
+    }
+
+    fn displays_found(&mut self, displays: &[crate::mutter::Display]) {
+        let stops = crate::displays::stops(displays, self.host.config().virtual_desktop);
+        if stops != self.stops {
+            tracing::info!(
+                "the Desktop's stops: {}",
+                stops.iter().map(crate::displays::Stop::key).collect::<Vec<_>>().join(", ")
+            );
+            self.stops = stops;
+            self.broadcast_list();
+        }
+    }
+
+    /// What the Desktop streams: the stop shown, a monitor or the Virtual Desktop at the device's
+    /// size; the primary monitor before the first look.
+    fn desktop_target(&self) -> Target {
+        let at = crate::displays::shown(&self.stops, self.desktop_choice.as_deref());
+        match self.stops.get(at) {
+            Some(crate::displays::Stop::Monitor { connector, .. }) => Target::Monitor(connector.clone()),
+            Some(crate::displays::Stop::Virtual) => {
+                let (width, height) = virtual_size(self.viewport.as_ref());
+                Target::Virtual { width, height }
+            }
+            None => Target::Monitor(String::new()),
+        }
+    }
+
+    /// Kind 47: the Desktop moves to its next stop, while it streams and the screen is unlocked.
+    fn next_display(&mut self, id: SessionId) {
+        if self.active != (StreamSource::Desktop {}) || self.lock.locked() {
+            return;
+        }
+        let Some(key) = crate::displays::next(&self.stops, self.desktop_choice.as_deref()) else { return };
+        tracing::info!("session {id}: the Desktop moves to {key}");
+        self.desktop_choice = Some(key);
+        self.restart(StreamSource::Desktop {});
+        self.broadcast_list();
+        self.look_for_displays();
+    }
+
     // MARK: The lock
 
     /// What streams, or is starting, as the lock weighs it.
@@ -1453,8 +1688,27 @@ impl Coordinator {
     fn change_settings(&mut self, id: SessionId, change: &HostSettingsChange) {
         let current = self.host.config().stream.to_wire();
         let wanted = change.applied_to(&current);
-        if let Err(e) = self.host.update_config(|c| c.stream.accept(&wanted)) {
+        // The Virtual Desktop's switch, from a paired device alone (the device's ledger, rule 11).
+        let paired = self.clients.get(&id).is_some_and(|c| self.host.is_paired(&c.handle.info.fingerprint));
+        let virtual_desktop = change.virtual_desktop.filter(|_| paired);
+        let turned_on = virtual_desktop == Some(true) && !self.host.config().virtual_desktop;
+        if let Err(e) = self.host.update_config(|c| {
+            c.stream.accept(&wanted);
+            if let Some(on) = virtual_desktop {
+                c.virtual_desktop = on;
+            }
+        }) {
             tracing::warn!("could not save the settings: {e:#}");
+        }
+        if virtual_desktop.is_some() {
+            self.look_for_displays();
+        }
+        if turned_on && !self.lock.locked() {
+            // Turned on, it shows at once: the Desktop, on its last stop.
+            self.desktop_choice = Some(crate::displays::VIRTUAL.into());
+            self.stops = crate::displays::with_virtual(&self.stops);
+            self.restart(StreamSource::Desktop {});
+            self.broadcast_list();
         }
         self.requalify();
         // The answer to that device alone, then the new state to every device it changed.

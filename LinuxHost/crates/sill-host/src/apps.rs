@@ -111,6 +111,14 @@ impl Places {
         entries
     }
 
+    /// The desktop file of the app `id` (as [`Places::entries`] names it): the first directory's.
+    pub fn desktop_file(&self, id: &str) -> Option<PathBuf> {
+        self.data_dirs
+            .iter()
+            .flat_map(|dir| desktop_files(&dir.join("applications")))
+            .find_map(|(found, path)| (found == id).then_some(path))
+    }
+
     /// An entry to list, or `None` for one GNOME's app grid would not show.
     pub fn parse(&self, id: &str, text: &str) -> Option<Entry> {
         let keys = main_group(text);

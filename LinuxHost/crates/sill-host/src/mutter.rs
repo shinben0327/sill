@@ -212,7 +212,7 @@ trait DisplayConfig {
     )>;
 }
 
-/// The primary monitor as Mutter has it now.
+/// A monitor as Mutter has it now.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Monitor {
     /// Stream pixels per logical pixel (2 at 200 %).
@@ -247,32 +247,71 @@ pub fn logical_area(
     }
 }
 
-/// The primary monitor (scale 1 and nothing else known when Mutter does not say).
-pub async fn primary_monitor() -> Monitor {
-    async fn read() -> zbus::Result<Monitor> {
+/// A monitor as Mutter's display settings list it: one of the Desktop's stops.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Display {
+    /// Its connector (`eDP-1`, `DP-2`): how ScreenCast's `RecordMonitor` names it.
+    pub connector: String,
+    /// Its name for people (`display-name`: "Built-in display", "DELL U2723QE"); empty when none.
+    pub name: String,
+    /// GNOME's primary monitor (the one with the top bar).
+    pub primary: bool,
+    /// Its scale, mode and place.
+    pub monitor: Monitor,
+}
+
+const UNKNOWN: Monitor = Monitor { scale: 1.0, refresh_hz: None, pixels: None, area: None };
+
+/// Every logical monitor, as Mutter has them now (the first of a mirrored set; none when Mutter
+/// does not answer).
+pub async fn displays() -> Vec<Display> {
+    async fn read() -> zbus::Result<Vec<Display>> {
         let connection = zbus::Connection::session().await?;
         let (_, monitors, logical, props) = DisplayConfigProxy::new(&connection).await?.get_current_state().await?;
-        let Some(primary) = logical.iter().find(|m| m.4).or(logical.first()) else {
-            return Ok(Monitor { scale: 1.0, refresh_hz: None, pixels: None, area: None });
-        };
         let physical = props.get("layout-mode").and_then(|v| u32::try_from(v).ok()) == Some(2);
-        let connector = primary.5.first().map(|spec| spec.0.clone());
-        let mode = monitors.iter().find(|m| Some(&m.0 .0) == connector.as_ref()).and_then(|m| {
-            m.1.iter().find(|mode| mode.6.get("is-current").is_some_and(|v| bool::try_from(v).unwrap_or(false)))
-        });
-        let pixels = mode.and_then(|m| Some((u32::try_from(m.1).ok()?, u32::try_from(m.2).ok()?)));
-        Ok(Monitor {
-            scale: primary.2,
-            refresh_hz: mode.map(|m| m.3),
-            pixels,
-            area: pixels.map(|p| logical_area(primary.0, primary.1, p, primary.2, primary.3, physical)),
-        })
+        Ok(logical
+            .iter()
+            .filter_map(|l| {
+                let connector = l.5.first()?.0.clone();
+                let found = monitors.iter().find(|m| m.0 .0 == connector);
+                let mode = found.and_then(|m| {
+                    m.1.iter().find(|mode| mode.6.get("is-current").is_some_and(|v| bool::try_from(v).unwrap_or(false)))
+                });
+                let name = found
+                    .and_then(|m| m.2.get("display-name"))
+                    .and_then(|v| <&str>::try_from(v).ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                let pixels = mode.and_then(|m| Some((u32::try_from(m.1).ok()?, u32::try_from(m.2).ok()?)));
+                let scale = if l.2.is_finite() && l.2 > 0.0 { l.2 } else { 1.0 };
+                let monitor = Monitor {
+                    scale,
+                    refresh_hz: mode.map(|m| m.3),
+                    pixels,
+                    area: pixels.map(|p| logical_area(l.0, l.1, p, scale, l.3, physical)),
+                };
+                Some(Display { connector, name, primary: l.4, monitor })
+            })
+            .collect())
     }
-    let mut monitor = read().await.unwrap_or(Monitor { scale: 1.0, refresh_hz: None, pixels: None, area: None });
-    if !(monitor.scale.is_finite() && monitor.scale > 0.0) {
-        monitor.scale = 1.0;
-    }
-    monitor
+    read().await.unwrap_or_default()
+}
+
+/// The monitor on `connector`, or the primary one for `""` (or one that is gone); scale 1 and
+/// nothing else known when Mutter does not say.
+pub async fn monitor(connector: &str) -> Monitor {
+    let displays = displays().await;
+    displays
+        .iter()
+        .find(|d| !connector.is_empty() && d.connector == connector)
+        .or_else(|| displays.iter().find(|d| d.primary))
+        .or(displays.first())
+        .map_or(UNKNOWN, |d| d.monitor)
+}
+
+/// The primary monitor (scale 1 and nothing else known when Mutter does not say).
+pub async fn primary_monitor() -> Monitor {
+    monitor("").await
 }
 
 /// A remote-desktop session for the clipboard alone (`EnableClipboard`, `SetSelection`,

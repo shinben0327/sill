@@ -1,8 +1,8 @@
 {
   "uuid": "sill-linux@saffsanity.github.io",
   "name": "Sill Linux host",
-  "description": "Lets the Sill Linux host (sill-linux) list this desktop's windows, focus, close, minimize, resize and launch apps, follow the pointer and open the overview for gestures, so the Sill app on an iPhone or iPad can stream single windows. It does nothing on its own.",
+  "description": "Lets the Sill Linux host (sill-linux) list this desktop's windows, focus, close, minimize, resize and launch apps, follow the pointer and open the overview for gestures, so the Sill app on an iPhone or iPad can stream single windows; and the host's icon and menu in the top bar.",
   "shell-version": ["48", "49", "50"],
   "url": "https://github.com/Saffsanity/sill",
-  "version-name": "2"
+  "version-name": "4"
 }

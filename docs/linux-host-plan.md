@@ -182,7 +182,7 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 - [x] GStreamer pipeline: pipewiresrc → nvh265enc / vah265enc / x265enc → access units → kinds 0/1 (`capture.rs`, `screen.rs`)
 - [x] Keyframe on demand (kind 44, new viewer, re-asked if unanswered), the Mac's frame pacing, running stream in kind 16 (`coordinator.rs`)
 - [x] `sill-linux check-video [--dump FILE]`; a fake screen and a real GNOME test through a session (`tests/loopback.rs`)
-- [ ] The Desktop's stops: every monitor, then the Virtual Desktop sized to the device (`RecordVirtual` works; DesktopDisplays.swift, docs/virtual-desktop-plan.md) — moved to M5
+- [x] The Desktop's stops: every monitor (primary first, then left to right), then the Virtual Desktop sized to the device (`virtual_desktop`, off by default; the top-bar menu's switch); kind 47 steps; the list's `desktopDisplays`, `desktopDisplay`, `desktopDisplayNames`, `desktopVirtual` (`displays.rs`, `mutter::displays`)
 - [x] **iPhone test 2**: the Desktop streams (2026-12-07)
 
 ### M3 — input
@@ -202,13 +202,13 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 ### M5 — parity features
 - [x] Host settings (16/17): quality, sharpness (Standard scales down), frame rate (fastest device, held to the refresh rate), Prioritize speed; Send Audio kept with a note until sound (`quality.rs`)
 - [x] Clipboard (32) via Mutter's remote-desktop clipboard, text both ways, the Mac's rules (`clipboard.rs`); closed while the screen is locked
-- [ ] Sound (43) AAC-ELD from the PipeWire monitor. Wire done (`sill-protocol::audio`, the Swift vectors). Encoder decided (2026-12-07): the vendored `fdk-aac` crate behind an optional cargo feature (`sound`), off by default, so the default build has no non-free code; without it Send Audio stays a setting with a note
+- [x] Sound (43) AAC-ELD from the PipeWire monitor (`sound.rs`): `pulsesrc @DEFAULT_MONITOR@` → 512-frame blocks (gaps start a segment) → the `fdk-aac` crate behind the cargo feature `sound`, off by default (decided 2026-12-07) → one packet a message, stamped with its first decoded sample, the epoch's format first; while Send Audio is on, something streams, the screen is unlocked and a device plays AAC-ELD. Without the feature the devices' Settings say this build has no sound. Checked: unit tests and an ignored loopback test reading the real monitor; not yet heard on an iPhone
 - [x] The pointer drawn on devices: left out of the picture, its shape (14) and where it is (26) by the Mac's rules, through extension version 2 (`pointer.rs`); gestures (28) as GNOME's overview, app grid, workspaces and a Show Desktop (`gesture.rs`); held keys repeat (Wayland clients) and stop when a device goes quiet, checked end to end
 - [x] Remote door (`remote.rs`): runs while Remote Access is on or a pairing window opened here is up, never another port, retried every 30 s; `remoteOff`/`internetOff`/`busy`; kind 18 with the addresses (`reach.rs`: MagicDNS from tailscaled, VPN, LAN, and with the internet switch the address name, NAT-PMP router address, a stable IPv6), sent again when it changes; `sill-linux remote on|off|internet|address-name` (D-Bus or `config.toml`); the strict address parser (`sill-protocol::address`, the Swift table)
 - [x] Locked screen (`lock.rs`, `console.rs`): the Mac's three readings from logind (`Active`, `LockedHint`) and GNOME's screen shield, an unknown counting as locked, the 2 s settle; the list without windows saying `locked`/`offConsole`, a window giving way to the Desktop (a still that says why, `Pipeline::still`: GNOME Shell stops every capture and remote input at its lock screen) and coming back after the unlock; no thumbnails, icons, apps, clipboard, pointer, gestures, launches; no input; the pairing ask answers `locked`; the gate in each session's reader and writer; `SILL_TEST_LOCKED_FILE`
 
 ### M6 — ship
-- [ ] systemd user service, install script, docs for users (LinuxHost/README.md)
+- [x] systemd user service, install script, docs for users: `sill-linux install|open|uninstall` (`service.rs`), the top-bar menu (extension version 3, `indicator.js`), LinuxHost/README.md
 - [ ] Packaging (deb or a release tarball), CI workflow for LinuxHost
 
 ## 7. Open questions

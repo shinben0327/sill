@@ -209,6 +209,9 @@ pub async fn run(host: Arc<Host>, events: mpsc::Sender<Event>) {
         let (reading, settle_at) = reader.observe(witnesses.reading(), std::time::Instant::now());
         if let Some(r) = reading {
             let changed = gate.set(r);
+            if changed {
+                host.changed(); // the status menu says it
+            }
             // Every change has its line, but the first reading's when it is unlocked.
             if said != Some(r) && (said.is_some() || r.locked()) {
                 tracing::info!("{}", r.line());

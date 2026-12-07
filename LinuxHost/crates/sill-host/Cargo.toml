@@ -17,7 +17,7 @@ path = "src/main.rs"
 sill-protocol = { path = "../sill-protocol" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "logging"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -36,6 +36,12 @@ socket2 = { version = "0.6", features = ["all"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 resvg = { version = "0.50.0", default-features = false }
 jpeg-encoder = { version = "0.6.1", default-features = false }
+fdk-aac = { version = "0.8", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
+
+[features]
+# Sound (kind 43): AAC-ELD by the Fraunhofer FDK AAC library, built from source. Off by default:
+# that library is under its own license (not Apache-2.0); see README.md, "Sound".
+sound = ["dep:fdk-aac"]

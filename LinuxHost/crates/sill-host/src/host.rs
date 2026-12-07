@@ -15,7 +15,7 @@ use sill_protocol::identity::{base64url, Fingerprint, Identity, MacAddress, MacI
 use sill_protocol::messages::{pair_method, pair_reason, PairRequest, PairResult};
 use sill_protocol::pairing::{code, proof, random_bytes, PairLink};
 use sill_protocol::text;
-use tokio::sync::{broadcast, Notify};
+use tokio::sync::{broadcast, watch, Notify};
 
 use crate::config::Config;
 use crate::lock::Gate;
@@ -102,8 +102,33 @@ pub struct Host {
     remote_sessions: AtomicUsize,
     /// Whether this session's screen is locked ([`crate::lock`], set by [`crate::console`]).
     gate: Arc<Gate>,
+    /// The devices connected and what streams, for the status menu ([`Host::activity`]).
+    activity: watch::Sender<Activity>,
+    /// Counts every change the status menu shows ([`Host::changes`]).
+    changes: watch::Sender<u64>,
+    /// Someone asked the host to quit ([`Host::request_quit`]).
+    quit: Notify,
     /// Tests: judge asks from this machine as a device's (`SILL_TEST_ASK_AS_DEVICE` on the Mac).
     pub asks_from_this_host_allowed: bool,
+}
+
+/// What the host is doing, as the coordinator reports it: the status menu's header.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// The devices connected now, in the order they came.
+    pub devices: Vec<Connected>,
+    /// What streams, in words ("Desktop", a window's title, "the lock placeholder"); `None`
+    /// when nothing does.
+    pub streaming: Option<String>,
+}
+
+/// A connected device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connected {
+    /// Its paired name, or its model for an unpaired device.
+    pub name: String,
+    /// Where it comes from, in words ("on the local network", "through a VPN").
+    pub origin: String,
 }
 
 impl std::fmt::Debug for Host {
@@ -144,6 +169,9 @@ impl Host {
             remote_wake: Notify::new(),
             remote_sessions: AtomicUsize::new(0),
             gate: Arc::default(),
+            activity: watch::Sender::new(Activity::default()),
+            changes: watch::Sender::new(0),
+            quit: Notify::new(),
             asks_from_this_host_allowed,
         }))
     }
@@ -193,7 +221,41 @@ impl Host {
         if remote(&before) != remote(&after) {
             self.remote_wake.notify_one();
         }
+        self.changed();
         Ok(after)
+    }
+
+    /// What the host is doing now.
+    pub fn activity(&self) -> Activity {
+        self.activity.borrow().clone()
+    }
+
+    /// Changes what the host is doing; a real change counts in [`Host::changes`].
+    pub fn set_activity(&self, activity: Activity) {
+        if self.activity.send_if_modified(|a| std::mem::replace(a, activity) != *a) {
+            self.changed();
+        }
+    }
+
+    /// A count that grows whenever something the status menu shows may have changed: the
+    /// settings, the paired devices, a pairing window, what the host is doing, the lock.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    /// Counts a change ([`Host::changes`]).
+    pub fn changed(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Asks the host to quit, as Ctrl-C does (the status menu's Quit).
+    pub fn request_quit(&self) {
+        self.quit.notify_one();
+    }
+
+    /// Waits for [`Host::request_quit`].
+    pub async fn quit_requested(&self) {
+        self.quit.notified().await;
     }
 
     /// The name devices show.
@@ -208,6 +270,7 @@ impl Host {
 
     fn emit(&self, event: HostEvent) {
         let _ = self.events.send(event);
+        self.changed();
     }
 
     /// Seconds on a monotonic clock (the pairing window's).
@@ -300,6 +363,8 @@ impl Host {
         if !gone.is_empty() {
             self.store.save_paired_devices(&kept)?;
             *devices = kept;
+            drop(devices);
+            self.changed();
         }
         Ok(gone)
     }
@@ -398,23 +463,28 @@ impl Host {
 
     /// Shows the open window again (its code, QR content and time left).
     pub fn offer(&self) {
-        let Some((for_remote, secret)) = lock(&self.pairing).window.current().map(|w| (w.for_remote, w.secret)) else {
-            return;
-        };
+        if let Some(offer) = self.pairing_offer() {
+            self.emit(offer);
+        }
+    }
+
+    /// The open window as [`HostEvent::PairingOffer`]: its code, QR content and time left.
+    pub fn pairing_offer(&self) -> Option<HostEvent> {
+        let (for_remote, secret) = lock(&self.pairing).window.current().map(|w| (w.for_remote, w.secret))?;
         // A window opened here pairs at the remote door too, so its link names the addresses; a
         // device's ask pairs at the door it asked on, and its link names none.
         let addresses = if for_remote { link_addresses(&self.addresses()) } else { Vec::new() };
         let link = PairLink::new(*self.identity.fingerprint(), secret, &self.name(), self.remote_port(), addresses);
         let p = lock(&self.pairing);
-        let Some(w) = p.window.current() else { return };
+        let w = p.window.current()?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let seconds_left = (w.expires_at - self.now()).max(0.0) as u64;
-        self.emit(HostEvent::PairingOffer {
+        Some(HostEvent::PairingOffer {
             code: w.code.clone(),
             url: link.url(),
             seconds_left,
             asked_by: p.asked_by.clone(),
-        });
+        })
     }
 
     /// Whether a pairing window is open.

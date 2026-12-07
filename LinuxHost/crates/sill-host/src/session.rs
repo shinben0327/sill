@@ -167,6 +167,19 @@ impl Shared {
         fate
     }
 
+    /// Offers one sound message (kind 43), unless the session already holds `cap` of them
+    /// unwritten (its link is behind; the Mac's `audioCapHome`); `false` when dropped.
+    pub fn offer_audio(&self, message: Message, cap: usize) -> bool {
+        let mut f = self.frames.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if f.pending.iter().filter(|m| m.kind == Kind::Audio).count() >= cap {
+            return false;
+        }
+        f.pending.push_back(message);
+        drop(f);
+        self.frame_ready.notify_one();
+        true
+    }
+
     /// The session's picture restarts (a new source, or the device asked, kind 44): nothing is
     /// sent until the next keyframe.
     pub fn restart_picture(&self) {
@@ -228,6 +241,9 @@ pub enum Event {
     /// Kind 18 changed (Remote Access, its port, the addresses, the name): every device gets it
     /// again ([`crate::remote`]).
     MacInfoChanged,
+    /// The stream settings were changed at the host (the status menu): the stream follows them
+    /// and the devices' Settings show them.
+    SettingsChanged,
     /// The remote sessions end with goodbye `reason`: all of them, or with `internet_only` those
     /// that came from the internet (Remote Access or the internet switch went off).
     CutOff {

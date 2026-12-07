@@ -20,8 +20,8 @@ use crate::quality::{self, Wanted};
 /// What to stream.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
-    /// The primary monitor at its own size.
-    Monitor,
+    /// The monitor on this connector (`""`: the primary one) at its own size.
+    Monitor(String),
     /// A virtual monitor of `width`×`height` pixels made for the device.
     Virtual {
         /// Pixels.
@@ -125,6 +125,11 @@ pub type Starting = Pin<Box<dyn Future<Output = Result<Box<dyn Running>>> + Send
 pub trait Screen: Send + Sync {
     /// Starts streaming `request`, sending what it makes to `events`.
     fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting;
+
+    /// The monitors there are now, for the Desktop's stops ([`crate::displays`]); none by default.
+    fn displays(&self) -> Pin<Box<dyn Future<Output = Vec<mutter::Display>> + Send>> {
+        Box::pin(async { Vec::new() })
+    }
 }
 
 /// The GNOME screen.
@@ -229,14 +234,24 @@ impl Running for StillRunning {
 }
 
 impl Screen for GnomeScreen {
+    fn displays(&self) -> Pin<Box<dyn Future<Output = Vec<mutter::Display>> + Send>> {
+        Box::pin(mutter::displays())
+    }
+
     fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
         let encoder = self.encoder;
         Box::pin(async move {
             // A monitor's stream is in its pixels; a virtual monitor is at scale 1. `pixels` is the
             // picture before scaling, where it is known.
-            let monitor = mutter::primary_monitor().await;
+            let connector = match &request.target {
+                Target::Monitor(connector) => connector.clone(),
+                _ => String::new(),
+            };
+            let monitor = mutter::monitor(&connector).await;
             let (source, size, crop, scale, pixels) = match request.target {
-                Target::Monitor => (mutter::Source::Monitor(String::new()), None, None, monitor.scale, monitor.pixels),
+                Target::Monitor(connector) => {
+                    (mutter::Source::Monitor(connector), None, None, monitor.scale, monitor.pixels)
+                }
                 Target::Virtual { width, height } => (mutter::Source::Virtual, Some((width, height)), None, 1.0, None),
                 Target::Window { key, crop, scale } => {
                     (mutter::Source::Window(key), None, crop, scale, crop.map(|c| (c.width, c.height)))
@@ -272,7 +287,7 @@ impl Screen for GnomeScreen {
             // Where the kept picture starts, as `videocrop` will place it (even edges).
             let origin = crop.map_or((0, 0), |c| (c.left & !1, c.top & !1));
             let unscaled = scale_to.and(pixels);
-            let area = if matches!(request.target, Target::Monitor) { monitor.area } else { None };
+            let area = if matches!(source, mutter::Source::Monitor(_)) { monitor.area } else { None };
             Ok(Box::new(GnomeRunning { session, pipeline, scale, origin, ran, unscaled, area }) as Box<dyn Running>)
         })
     }

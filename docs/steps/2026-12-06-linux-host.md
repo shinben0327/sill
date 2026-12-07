@@ -408,3 +408,65 @@ Learned from the iPhone test:
   `LockedHint` is set. A headless shell is exempt, so only a real session shows this.
 - The app shows no cover for a locked screen (it expects the lock screen's picture), only for
   another user. That's why the placeholder carries its own words.
+
+### 2026-12-07 — Resumed: the host as an app, and the apps without the extension
+
+The second iPhone test: the Apps drawer was empty, windows, gestures and the window list's
+thumbnails missing. The cause was not the host: GNOME had every user extension switched off
+(`org.gnome.shell disable-user-extensions true`, the Extensions app's main switch), so the
+extension never ran, and without it the host's desktop had no apps either.
+
+- `PlainDesktop` (desktop.rs): without the extension, the installed apps still come from the
+  desktop entries and open with `gio launch`.
+- `shell::why_not_running` asks GNOME Shell's `org.gnome.Shell.Extensions` why (user extensions
+  off, not installed, not enabled, failed, out of date); the host's log, `extension install` and
+  `extension status` say it with the command that fixes it.
+- The host as an app (Sill.app's menu bar item): `sill-linux install` writes the extension, a
+  systemd user unit (`service.rs`) and an app grid entry (`sill-linux open`). The extension
+  (version 3) adds `indicator.js`: a top-bar icon and menu on the host's control interface, which
+  gained `Status` (JSON: connected devices, what streams, paired devices, the pairing window with
+  its QR code as SVG, the lock, Remote Access, the stream settings, Launch at Login),
+  `SetStreamSetting`, `RemoveDevice`, `SetLaunchAtLogin`, `Quit` and a `Changed` signal
+  (following `Host::changes`, at most every 250 ms). The coordinator reports who is connected
+  and what streams (`Host::set_activity`).
+- Checked in a headless shell with a test-only extension that turns on unsafe mode (Eval and
+  Screenshot), never in the real session: the menu opens with every item, the quality submenu
+  marks the setting, the pairing dialog shows the code and the QR code and closes at Cancel.
+- Learned: a `ModalDialog` subclass must not define `show`/`hide` (Clutter.Actor's, which
+  ModalDialog calls itself); a modal one fails in a headless shell (its lightbox's effect is
+  missing), so the pairing dialog is `shellReactive` (not modal, as Sill.app's window) and kept
+  (`destroyOnClose: false`).
+
+### 2026-12-07 — The Desktop's stops
+
+- `mutter::displays()` lists every logical monitor (connector, `display-name`, primary, scale,
+  mode, place); `Target::Monitor` names its connector; `Screen::displays` gives the coordinator
+  the monitors (a fake screen in tests).
+- `displays.rs`, pure, after DesktopDisplays.swift: the stops left to right then top to bottom,
+  turned to start at the primary monitor, then the Virtual Desktop while `virtual_desktop` is on
+  (a Mutter virtual monitor at the device's panel size at its text scale, at least 640×400); kind
+  47 steps to the next, wrapping; the window list says how many, which, their names and which is
+  virtual, with two or more and unlocked. The choice is kept while a device is connected.
+- Checked: unit tests, a loopback test stepping through two monitors and the Virtual Desktop, and
+  the headless desktop tests. Not checked: two real monitors (this machine has one).
+
+### 2026-12-07 — Sound, and the Virtual Desktop from a device
+
+- `sound.rs`: the default output's monitor through GStreamer's `pulsesrc` (PipeWire's PulseAudio
+  service), S16 48 kHz stereo in 10.7 ms chunks; `Packetizer` (pure) cuts 512-frame blocks, a
+  chunk more than a quarter chunk off where the last ended starting a new segment (what was short
+  is dropped, a fresh encoder); `AacEld` wraps the `fdk-aac` crate (feature `sound`): measured
+  512 frames a packet, about 170 bytes at 128 kbps, cookie `F8 E6 40 00`, delay 256 frames (the
+  format's `primingFrames`; an impulse decoded 256–296 frames late). Each message carries one
+  packet stamped with the wall time of its first decoded sample (GStreamer's capture stamp, the
+  pipeline clock turned into the wall clock as the Mac turns its host clock).
+- The coordinator runs the sound while Send Audio is on, something streams, the screen is unlocked
+  and a device's hello lists `aac-eld`; it sends each device the epoch's format before its first
+  packet, and drops packets past 100 unsent (1500 away), in the session's frame slot so they never
+  wait behind the control queue. A failed or ended capture is tried again after 10 s.
+- The device's Settings now show the Virtual Desktop switch (`settings.virtualDesktop` and
+  `virtualDesktopState`), taken from a paired device alone; turning it on shows it at once.
+- The top-bar menu gained Send Audio (shown only in a build with sound); extension version 4.
+- Checked: unit tests (with and without the feature), the ignored loopback test reading the real
+  monitor (`cargo test --features sound --test loopback -- --ignored sound`), headless tests.
+  Not yet heard on an iPhone.

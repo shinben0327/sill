@@ -19,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use clap::{Parser, Subcommand};
 use sill_host::coordinator::Coordinator;
-use sill_host::desktop::{Desktop, GnomeDesktop, NoDesktop};
+use sill_host::desktop::{Desktop, GnomeDesktop, PlainDesktop};
 use sill_host::discovery::{self, Advertisement};
 use sill_host::host::{Door, Host};
 use sill_host::screen::{GnomeScreen, NoScreen, Screen};
@@ -86,7 +86,7 @@ enum Command {
     },
     /// List the installed apps devices see in "All apps", and how many have icons.
     Apps {
-        /// Also write each icon, as sent, to DIR/<app id>.png.
+        /// Also write each icon, as sent, to DIR/\<app id\>.png.
         #[arg(long, value_name = "DIR")]
         icons: Option<std::path::PathBuf>,
     },
@@ -95,6 +95,14 @@ enum Command {
         #[command(subcommand)]
         action: ExtensionAction,
     },
+    /// Set this host up as an app: the GNOME Shell extension (windows, and the top-bar icon), a
+    /// systemd user unit that runs the host, and "Sill Linux host" in the app grid.
+    Install,
+    /// Undo `install`'s unit and app grid entry (the extension stays; `gnome-extensions
+    /// uninstall` removes it).
+    Uninstall,
+    /// Start the host in the background (the app grid's entry), or show that it runs.
+    Open,
 }
 
 #[derive(Subcommand)]
@@ -215,7 +223,7 @@ fn main() -> Result<()> {
                         let crop = sill_host::screen::window_crop(offset, (w.frame.width, w.frame.height), w.scale);
                         sill_host::screen::Target::Window { key, crop: Some(crop), scale: w.scale }
                     }
-                    (None, None) => sill_host::screen::Target::Monitor,
+                    (None, None) => sill_host::screen::Target::Monitor(String::new()),
                 };
                 let stream = sill_host::config::Stream {
                     capture_scale: if standard { 1.0 } else { 2.0 },
@@ -227,6 +235,9 @@ fn main() -> Result<()> {
                 check_video(target, wanted, seconds, dump.as_deref()).await
             }
             Command::Extension { action } => extension(action).await,
+            Command::Install => install().await,
+            Command::Uninstall => sill_host::service::uninstall().await,
+            Command::Open => open(store).await,
             Command::Apps { icons } => list_apps(icons.as_deref()).await,
             Command::Remote { action } => remote(store, action).await,
             Command::Info => {
@@ -267,8 +278,11 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
     let desktop: Arc<dyn Desktop> = match GnomeDesktop::connect().await {
         Ok(d) => Arc::new(d),
         Err(e) => {
-            tracing::warn!("no windows, only the Desktop: {e:#}");
-            Arc::new(NoDesktop)
+            tracing::warn!("no windows, only the Desktop and the apps: {e:#}");
+            if let Some(why) = sill_host::shell::why_not_running().await {
+                tracing::warn!("{why}");
+            }
+            Arc::new(PlainDesktop)
         }
     };
     let board = Arc::new(sill_host::clipboard::GnomeBoard);
@@ -302,7 +316,7 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
         }
     };
 
-    let _control = match control::serve(Arc::clone(&host)).await {
+    let _control = match control::serve(Arc::clone(&host), events_tx.clone()).await {
         Ok(c) => Some(c),
         Err(e) => {
             tracing::warn!("control interface: {e:#}");
@@ -328,7 +342,10 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
         );
     }
 
-    shutdown_signal().await;
+    tokio::select! {
+        () = shutdown_signal() => {}
+        () = host.quit_requested() => tracing::info!("quit from the status menu"),
+    }
     tracing::info!("stopping");
     // The coordinator puts back the windows it sized before the host goes.
     if events_tx.send(sill_host::session::Event::Shutdown).await.is_ok() {
@@ -416,6 +433,32 @@ async fn offline_remote_status(store: &Store) -> Result<sill_host::control::Remo
     Ok((config.remote_access, config.remote_port, 0, config.internet, config.address_name, addresses))
 }
 
+/// `sill-linux install`: the extension, the systemd user unit and the app grid's entry.
+async fn install() -> Result<()> {
+    extension(ExtensionAction::Install).await?;
+    sill_host::service::install().await?;
+    println!(
+        "\nInstalled. Start the host from the app grid (\"Sill Linux host\") or with `sill-linux open`; its icon in \
+         the top bar has its menu (with Launch at Login)."
+    );
+    Ok(())
+}
+
+/// `sill-linux open`: starts the host in the background, or says it runs (and opens a pairing
+/// window while no device is paired).
+async fn open(store: Store) -> Result<()> {
+    if control::host_running().await {
+        println!("The host is running: its menu is the icon in the top bar.");
+        if Host::load(store)?.devices().is_empty() {
+            control::ask_open_pairing().await?;
+        }
+    } else {
+        sill_host::service::start().await?;
+        println!("The host starts in the background (`journalctl --user -u sill-linux -f` shows its log).");
+    }
+    Ok(())
+}
+
 /// `sill-linux extension install|status`.
 async fn extension(action: ExtensionAction) -> Result<()> {
     match action {
@@ -425,11 +468,22 @@ async fn extension(action: ExtensionAction) -> Result<()> {
                 shell::Installed::AfterLogin => println!(
                     "The extension is installed and enabled. GNOME loads a new extension at the next login: log out and in once."
                 ),
+                shell::Installed::UserExtensionsOff => println!(
+                    "The extension is installed and enabled, but GNOME has every extension you installed switched off \
+                     (the Extensions app's main switch). Turn it on there, or run:\n\n    {}\n\nthen log out and in once.",
+                    shell::USER_EXTENSIONS_ON
+                ),
             }
             Ok(())
         }
         ExtensionAction::Status => {
-            let shell = shell::Shell::connect().await?;
+            let shell = match shell::Shell::connect().await {
+                Ok(shell) => shell,
+                Err(e) => match shell::why_not_running().await {
+                    Some(why) => anyhow::bail!("{why}"),
+                    None => return Err(e),
+                },
+            };
             let windows = shell.windows().await?;
             println!("The extension runs. Windows, front to back:");
             for w in windows {

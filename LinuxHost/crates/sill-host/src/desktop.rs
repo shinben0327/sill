@@ -152,6 +152,41 @@ impl Desktop for NoDesktop {
     }
 }
 
+/// GNOME without the extension: no windows, but the installed apps, opened with `gio launch`,
+/// so a device's Apps drawer still lists and opens them.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PlainDesktop;
+
+impl Desktop for PlainDesktop {
+    fn watch(&self, _updates: mpsc::Sender<Vec<DesktopWindow>>) -> Work<()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn act(&self, _key: u64, _action: WindowAction) -> Work<bool> {
+        Box::pin(async { Ok(false) })
+    }
+    fn launch(&self, app_id: &str) -> Work<bool> {
+        let app_id = app_id.to_owned();
+        Box::pin(async move {
+            let Some(path) = crate::apps::Places::from_env().desktop_file(&app_id) else { return Ok(false) };
+            let status = tokio::process::Command::new("gio")
+                .arg("launch")
+                .arg(&path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .await?;
+            Ok(status.success())
+        })
+    }
+    fn apps(&self) -> Work<Apps> {
+        Box::pin(async { Ok(tokio::task::spawn_blocking(|| crate::apps::Places::from_env().apps()).await?) })
+    }
+    fn thumbnail(&self, _key: u64, _width: u32, _height: u32) -> Work<Option<Vec<u8>>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 /// The GNOME desktop, through the Sill GNOME Shell extension.
 #[derive(Debug, Clone)]
 pub struct GnomeDesktop {

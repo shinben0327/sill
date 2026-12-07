@@ -13,8 +13,8 @@ code, then stream the desktop or single windows and use them from the device.
 > typed text, held keys repeating), the pointer drawn on the device with its shape, trackpad
 > gestures, a window's buttons, thumbnails, the installed apps with their icons, host settings,
 > the clipboard, Remote Access (through Tailscale or another VPN) and the locked screen work.
-> Not yet: sound, the Virtual Desktop, more than one monitor, the app menus. The design and
-> its checklist are in [docs/linux-host-plan.md](../docs/linux-host-plan.md); the findings along
+> More than one monitor, the Virtual Desktop and sound (an optional build feature) work too. Not
+> yet: the app menus. The design and its checklist are in [docs/linux-host-plan.md](../docs/linux-host-plan.md); the findings along
 > the way in [docs/steps/2026-12-06-linux-host.md](../docs/steps/2026-12-06-linux-host.md).
 
 ## Quick start
@@ -24,19 +24,32 @@ code, then stream the desktop or single windows and use them from the device.
 sudo apt install build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
     gstreamer1.0-pipewire gstreamer1.0-plugins-bad avahi-daemon
 
-# 2. Build and install `sill-linux` into ~/.cargo/bin (on your PATH with rustup)
+# 2. Build and install `sill-linux` into ~/.cargo/bin (on your PATH with rustup); add
+#    `--features sound` to send the computer's sound too (see Sound, below)
 cargo install --locked --path crates/sill-host
 
-# 3. The GNOME Shell extension (windows, the pointer, gestures); then log out and back in
-sill-linux extension install
+# 3. Set it up as an app: the GNOME Shell extension (windows, gestures, the top-bar icon), a
+#    systemd user unit that runs the host, and "Sill Linux host" in the app grid
+sill-linux install            # then log out and back in once, for the extension
 
-# 4. Check that this desktop can be streamed, then run the host
+# 4. Check that this desktop can be streamed, then start the host
 sill-linux check-video
-sill-linux run --pair
+sill-linux open               # or `sill-linux run --pair` to run it in this terminal
 ```
 
-`run --pair` opens a pairing window: the terminal shows a 12-digit code and a QR code, and a
-notification shows the code. In Sill on the iPhone or iPad, this computer appears under the
+The host then runs in the background, and its icon in the top bar is its menu, as Sill's menu
+bar item is on a Mac: who is connected and what streams, **Pair iPhone or iPad…** (a window
+with the code and the QR code), frame rate, quality, resolution, Prioritize Speed, Remote
+Access, paired devices, Launch at Login, the log and Quit. With no host running it offers to
+start it.
+
+If `sill-linux install` says GNOME has every user extension switched off (the Extensions app's
+main switch), turn it on there or run `gsettings set org.gnome.shell disable-user-extensions
+false`: without the extension devices get the Desktop and the apps, but no windows, gestures or
+top-bar menu.
+
+Pairing shows a 12-digit code and a QR code (in the top-bar menu's window, or in the terminal
+with `run --pair`), and a notification shows the code. In Sill on the iPhone or iPad, this computer appears under the
 computers nearby; tap it and type the code, or scan the QR code with Add a Mac. Later pairings:
 `sill-linux pair` while the host runs. `sill-linux devices` lists paired devices and
 `sill-linux remove <name>` unpairs one. Without installing, `cargo run --release -- <command>`
@@ -44,26 +57,23 @@ does the same from this directory.
 
 ### Run it at login
 
-```
-mkdir -p ~/.config/systemd/user
-cp packaging/sill-linux.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now sill-linux.service
-journalctl --user -u sill-linux -f      # its log
-```
-
-The unit starts with the graphical session and stops with it. Pair with `sill-linux pair`; the
-code shows in a notification.
+The top-bar menu's **Launch at Login** enables the unit (`systemctl --user enable
+sill-linux.service`); `journalctl --user -u sill-linux -f` shows its log. `sill-linux uninstall`
+removes the unit and the app grid entry. `packaging/sill-linux.service` is the same unit for
+packagers (it expects the binary in `~/.cargo/bin`).
 
 ### Things to try from the device
 
 - The window list and its thumbnails; tap a window to stream it (sized to the device's screen,
   put back when it stops), or the Desktop button for the whole monitor.
+- With two monitors or the Virtual Desktop on (the top-bar menu), tap the Desktop button while
+  the Desktop streams: it steps to the next monitor, then the Virtual Desktop, then back.
 - Tap, drag, two-finger scroll, the keyboard (⌘ is Control by default), held keys repeating.
 - Three- and four-finger gestures: the overview, workspaces, the app grid (see below).
 - A window's long-press menu: close, minimize, full screen.
 - The Apps drawer: open apps, and All apps to launch one; its first window streams.
-- Settings: quality, sharpness, frame rate, Prioritize speed.
+- Settings: quality, sharpness, frame rate, Prioritize speed, the Virtual Desktop, Send Audio
+  (with a build that has sound).
 - Copy on one side, paste on the other (Share Clipboard on the device).
 - Lock the computer: the picture says it is locked; unlock it and the window comes back.
 - Away from home over Tailscale, once `sill-linux remote on` (see Remote Access).
@@ -152,13 +162,14 @@ remote_port = 7455         # the remote door's port; devices save it
 internet = false           # with Remote Access: also take connections from the internet
 address_name = ""          # with internet: a name that reaches this machine, maybe with a port
 share_clipboard = true     # devices whose Share Clipboard is on get what you copy, and set it
+virtual_desktop = false    # the Desktop's last stop: a monitor made at the device's size
 
 [stream]
 max_fps = 60               # 60 or 120; held to the fastest device and the monitor's refresh rate
 bitrate = 15000000         # bits per second at 60 fps (120 fps gets twice as many)
 capture_scale = 2.0        # 2: the screen's own pixels ("Retina"); 1: one per logical pixel ("Standard")
 prioritize_speed = false   # the encoder's fastest preset
-send_audio = false         # kept for when sound comes
+send_audio = false         # Send Audio: the computer's sound on devices (a build with sound)
 
 [input]
 command_key = "control"    # a device's ⌘: "control" (⌘C copies) or "super"
@@ -228,6 +239,21 @@ For tests only: `SILL_TEST_LOCKED_FILE` (above), and in debug builds `SILL_TEST_
 which judges pairing asks from this machine as a device's (as `SILL_TEST_ASK_AS_DEVICE` on the
 Mac).
 
+### Sound
+
+Built with `--features sound`, the host sends what the computer's speakers play (PipeWire's
+monitor of the default output) to devices whose Send Audio is on, as AAC-ELD, the only codec the
+iOS app plays. Turn Send Audio on in the top-bar menu or a device's Settings; each device's Mute is
+its own. It needs a C++ compiler (the encoder is built from source) and PipeWire's PulseAudio
+service (`pipewire-pulse`, standard on GNOME).
+
+The encoder is the Fraunhofer FDK AAC library (through the `fdk-aac` crate, which builds it from
+its bundled source). That library is under the
+[Software License for The Fraunhofer FDK AAC Codec Library](https://github.com/mstorsjo/fdk-aac/blob/master/NOTICE),
+not Apache-2.0: it may be redistributed, but it grants no patent license for AAC, and some
+distributions class it as non-free. That is why the feature is off by default: build it for
+yourself, and think twice before distributing binaries built with it.
+
 ## Security
 
 - Every session is TLS 1.3 with both keys pinned. At home only paired devices get a session
@@ -245,7 +271,7 @@ Mac).
 
 - The lock screen cannot be shown on or unlocked from a device (GNOME stops screen capture and
   remote input while locked); unlock at the computer.
-- Sound, the Virtual Desktop, more than one monitor and the app menus are not there yet.
+- The app menus are not there yet. Sound is the whole desktop's, never a single app's.
 - GNOME shows its screen-sharing indicator while a device streams or shares the clipboard.
 - Another user's session (fast user switching) is never shown, as on a Mac by default.
 

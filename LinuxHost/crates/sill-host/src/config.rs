@@ -31,6 +31,9 @@ pub struct Config {
     pub address_name: String,
     /// Share the clipboard with devices that ask (each device has its own switch too).
     pub share_clipboard: bool,
+    /// The Desktop's last stop is a virtual monitor made at the device's size (the Mac's Virtual
+    /// Desktop; [`crate::displays`]).
+    pub virtual_desktop: bool,
     /// The stream settings.
     pub stream: Stream,
     /// How a device's keys land.
@@ -73,6 +76,7 @@ impl Default for Config {
             internet: false,
             address_name: String::new(),
             share_clipboard: true,
+            virtual_desktop: false,
             stream: Stream::default(),
             input: Input::default(),
         }

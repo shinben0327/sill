@@ -18,10 +18,13 @@
 //! | [`session`] | StreamServer's clients | one device's reader, writer, ticks and frame pacing |
 //! | [`coordinator`] | StreamCoordinator | the catalog, the active source, settings |
 //! | [`discovery`] | NWListener.Service | Bonjour via Avahi |
-//! | [`control`] | Sill.app's menu | the D-Bus interface `sill-linux pair` and others call |
+//! | [`displays`] | DesktopDisplays | the Desktop's stops: each monitor, then the Virtual Desktop (pure) |
+//! | [`control`] | Sill.app's menu | the D-Bus interface `sill-linux pair` and the status menu call |
+//! | [`service`] | Sill.app, LoginItem | the systemd user unit (Launch at Login) and the app grid's entry |
 //! | [`mutter`] | ScreenCaptureKit, CGEvent | Mutter's ScreenCast and RemoteDesktop over D-Bus |
 //! | [`capture`] | VideoToolbox, the encoder | PipeWire → GStreamer HEVC encoder → access units |
 //! | [`quality`] | streamRate, streamBitrate, CaptureScale | a stream's rate, bitrate, sharpness and speed from the settings |
+//! | [`sound`] | AudioPipeline, AudioPacketizer, AudioEncoder | the desktop's sound → AAC-ELD → kind 43 (feature `sound`) |
 //! | [`screen`] | the capture pipeline's owner | start/stop a stream, keyframes, bitrate (GNOME or fake) |
 //! | [`input`] | InputInjector | kind 8 → pointer, buttons, scrolling and keys through Mutter |
 //! | [`pointer`] | PointerControl, PointerWatch, CursorShapeWatcher | who moves the pointer, where it is in the stream (kinds 26, 14) |
@@ -31,7 +34,7 @@
 //! | [`fit`] | WindowSizer, WindowRestore | a streamed window sized to the device's panel, then put back |
 //! | [`shell`] | WindowSizer, AppWindows (Accessibility) | windows through the Sill GNOME Shell extension |
 //! | [`thumbnails`] | WindowCatalog's thumbnails | when each window's thumbnail is due, its size, JPEG |
-//! | [`ui`] | the pairing window | the code and QR code in the terminal, desktop notifications |
+//! | [`ui`] | the pairing window | the code and QR code in the terminal (and as SVG for the status menu), desktop notifications |
 
 pub mod apps;
 pub mod capture;
@@ -42,6 +45,7 @@ pub mod control;
 pub mod coordinator;
 pub mod desktop;
 pub mod discovery;
+pub mod displays;
 pub mod door;
 pub mod fit;
 pub mod gesture;
@@ -57,8 +61,10 @@ pub mod quality;
 pub mod reach;
 pub mod remote;
 pub mod screen;
+pub mod service;
 pub mod session;
 pub mod shell;
+pub mod sound;
 pub mod store;
 pub mod thumbnails;
 pub mod tls;

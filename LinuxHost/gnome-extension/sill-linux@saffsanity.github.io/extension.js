@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+//
 // The Sill Linux host's window service.
 //
 // GNOME on Wayland lets no ordinary process list or arrange other applications' windows; GNOME
@@ -26,10 +28,12 @@ import Shell from 'gi://Shell';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {SillIndicator} from './indicator.js';
+
 const BUS_NAME = 'io.github.saffsanity.SillLinux.Shell';
 const OBJECT_PATH = '/io/github/saffsanity/SillLinux/Shell';
 // Rises with each change a client must know of; additions to the window dictionary do not raise it.
-const VERSION = 2;
+const VERSION = 4;
 // Changes in a burst (a window resizing, a title typing) become one signal after this many ms.
 const SETTLE_MS = 100;
 // While watched, PointerMoved comes at most this often (ms): about 120 a second.
@@ -586,9 +590,14 @@ class WindowService {
 export default class SillLinuxExtension extends Extension {
     enable() {
         this._service = new WindowService();
+        // The host's top-bar icon and menu (indicator.js).
+        this._indicator = new SillIndicator();
+        Main.panel.addToStatusArea(this.uuid, this._indicator);
     }
 
     disable() {
+        this._indicator?.destroy();
+        this._indicator = null;
         this._service?.destroy();
         this._service = null;
     }

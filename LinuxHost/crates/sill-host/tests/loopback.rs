@@ -260,6 +260,8 @@ struct FakeScreen {
     pointer_apart: std::sync::Mutex<Vec<bool>>,
     /// The last start's events, to end its stream as Mutter would.
     events: std::sync::Mutex<Option<mpsc::Sender<CaptureEvent>>>,
+    /// The monitors it says there are.
+    displays: Vec<sill_host::mutter::Display>,
 }
 
 struct FakeRunning {
@@ -334,6 +336,11 @@ impl Drop for FakeRunning {
 }
 
 impl Screen for FakeScreen {
+    fn displays(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<sill_host::mutter::Display>> + Send>> {
+        let displays = self.displays.clone();
+        Box::pin(async move { displays })
+    }
+
     fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
         self.starts.fetch_add(1, Ordering::SeqCst);
         self.targets.lock().unwrap().push(request.target.clone());
@@ -475,7 +482,7 @@ async fn settings_and_a_faster_device_restart_the_stream_a_new_bitrate_does_not(
     tls.write_all(&change(serde_json::json!({"token": 1, "bitrate": 40_000_000}))).await.unwrap();
     let answer = state(until(&mut tls, &mut reader, Kind::HostSettings).await);
     assert_eq!((answer.answering, answer.settings.bitrate), (Some(1), 40_000_000));
-    assert_eq!(answer.audio_note.as_deref(), Some("Sound isn't sent from Linux yet."));
+    assert_eq!(answer.audio_note.is_some(), !sill_host::sound::AVAILABLE, "a build without sound says so");
     assert_eq!(screen.starts.load(Ordering::SeqCst), 1);
 
     // Standard sharpness starts it again, at the new settings.
@@ -1518,4 +1525,106 @@ async fn a_locked_screen_shows_nothing_of_itself_and_nobody_types_at_it() {
     guest_link.write_all(&click(true)).await.unwrap();
     let typed = screen.input.take(2).await;
     assert!(matches!(typed[..], [Action::Motion { .. }, Action::Button { down: true, .. }]), "{typed:?}");
+}
+
+#[tokio::test]
+async fn the_desktop_steps_through_each_monitor_then_the_virtual_desktop() {
+    use sill_host::mutter::{Display, Monitor};
+    let display = |connector: &str, x: f64, primary: bool| Display {
+        connector: connector.into(),
+        name: format!("{connector} screen"),
+        primary,
+        monitor: Monitor {
+            scale: 1.0,
+            refresh_hz: None,
+            pixels: None,
+            area: Some(sill_host::pointer::Area { x, y: 0.0, width: 1920.0, height: 1080.0 }),
+        },
+    };
+    let screen = Arc::new(FakeScreen {
+        displays: vec![display("DP-2", 1920.0, false), display("eDP-1", 0.0, true)],
+        ..FakeScreen::default()
+    });
+    let t = start_host_on(Arc::clone(&screen) as Arc<dyn Screen>, Arc::new(FakeDesktop::default())).await;
+    t.host
+        .update_config(|c| {
+            c.virtual_desktop = true;
+            c.require_pairing = false;
+        })
+        .unwrap();
+    let device = Identity::generate();
+    let (mut tls, mut reader) = session(t.addr, &device, &t.host).await;
+    let send = |kind, payload: Vec<u8>| Message::new(kind, payload).to_bytes().unwrap();
+
+    // Three stops, the primary monitor first; the Desktop streams it.
+    let list = list_where(&mut tls, &mut reader, |l| l.desktop_displays == Some(3)).await;
+    assert_eq!(list.desktop_display, Some(1));
+    assert_eq!(list.desktop_virtual, Some(3));
+    assert_eq!(list.desktop_display_names.unwrap(), ["eDP-1 screen", "DP-2 screen", "Virtual Desktop"]);
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Desktop {}))).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| l.active == StreamSource::Desktop {}).await;
+    assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Monitor("eDP-1".into())));
+
+    // Each tap: the next stop, then the Virtual Desktop at the device's size, then back.
+    tls.write_all(&send(Kind::NextDisplay, Vec::new())).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| l.desktop_display == Some(2)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Monitor("DP-2".into())));
+    tls.write_all(&send(Kind::NextDisplay, Vec::new())).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| l.desktop_display == Some(3)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(matches!(screen.targets.lock().unwrap().last(), Some(Target::Virtual { .. })));
+    tls.write_all(&send(Kind::NextDisplay, Vec::new())).await.unwrap();
+    list_where(&mut tls, &mut reader, |l| l.desktop_display == Some(1)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Monitor("eDP-1".into())));
+
+    // Locked: no stops, and a tap does nothing.
+    lock(&t, sill_host::lock::Reading::ScreenLocked).await;
+    let list = list_where(&mut tls, &mut reader, |l| l.locked == Some(true)).await;
+    assert_eq!(list.desktop_displays, None);
+}
+
+/// The desktop's sound reaches a device that plays it: the epoch's format, then stamped packets.
+/// Needs the cargo feature `sound` and a PipeWire or PulseAudio server to read (it only reads the
+/// default output's monitor): `cargo test --features sound --test loopback -- --ignored sound`.
+#[cfg(feature = "sound")]
+#[tokio::test]
+#[ignore = "reads the session's sound server"]
+async fn the_desktop_sound_reaches_a_device_that_plays_it() {
+    let t = start_host_on(Arc::new(FakeScreen::default()), Arc::new(FakeDesktop::default())).await;
+    t.host
+        .update_config(|c| {
+            c.require_pairing = false;
+            c.stream.send_audio = true;
+        })
+        .unwrap();
+    let device = Identity::generate();
+    let mut tls =
+        dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+    let hello = Hello { audio: Some(vec!["aac-eld".into()]), ..Hello::default() };
+    tls.write_all(&Message::new(Kind::Hello, messages::encode(&hello)).to_bytes().unwrap()).await.unwrap();
+    let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+    tls.write_all(&Message::new(Kind::SelectSource, messages::encode(&StreamSource::Desktop {})).to_bytes().unwrap())
+        .await
+        .unwrap();
+    let first = tokio::time::timeout(Duration::from_secs(5), until(&mut tls, &mut reader, Kind::Audio)).await.unwrap();
+    let Some(sill_protocol::audio::AudioMessage::Format(format)) =
+        sill_protocol::audio::AudioMessage::parse(&first.payload)
+    else {
+        panic!("the format first")
+    };
+    assert_eq!(format.codec.as_deref(), Some("aac-eld"));
+    let mut seqs = Vec::new();
+    while seqs.len() < 20 {
+        let m = tokio::time::timeout(Duration::from_secs(5), until(&mut tls, &mut reader, Kind::Audio)).await.unwrap();
+        let Some(sill_protocol::audio::AudioMessage::Packets(p)) =
+            sill_protocol::audio::AudioMessage::parse(&m.payload)
+        else {
+            panic!("packets")
+        };
+        assert!((m.timestamp - sill_protocol::framing::now_seconds()).abs() < 1.0, "stamped near now");
+        seqs.push(p.seq);
+    }
+    assert_eq!(seqs, (0..20).collect::<Vec<_>>(), "one packet a message, in order");
 }

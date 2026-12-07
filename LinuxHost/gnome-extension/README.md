@@ -5,8 +5,14 @@ them. GNOME Shell can. This extension is the small piece of the Sill Linux host 
 GNOME Shell: it exports a D-Bus service on the session bus that `sill-linux` uses to list
 windows, bring one forward, close, minimize or full-screen it, launch apps, follow the pointer
 (where it is and its picture, so a device can draw it) and open the shell's views for a device's
-trackpad gestures. It reads no window contents (Mutter's ScreenCast does the streaming) and does
-nothing on its own.
+trackpad gestures. It reads no window contents (Mutter's ScreenCast does the streaming).
+
+It also puts the host's icon and menu in the top bar (`indicator.js`), what Sill's menu bar item
+is on a Mac. The menu is a client of the host's own control interface
+(`io.github.saffsanity.SillLinux1`, `crates/sill-host/src/control.rs`): it reads `Status` (JSON)
+again at each `Changed` signal, changes settings through the host, and shows the pairing window
+(code, QR code, time left) whenever one is open, as a non-modal dialog. With no host running it
+offers to start the `sill-linux.service` user unit (`sill-linux install`).
 
 ## Install
 
@@ -18,7 +24,9 @@ sill-linux extension status      # whether it runs, and the windows it lists
 GNOME Shell on Wayland loads a newly installed extension at the next login, so log out and back
 in once. An update of an extension the shell already knows is enabled at once. The files are
 built into the `sill-linux` binary, so the extension always matches the host that installs it.
-Without the extension the host still serves the Desktop; devices see no windows.
+Without the extension the host still serves the Desktop and the apps; devices see no windows.
+If GNOME has every user extension switched off (the Extensions app's main switch,
+`org.gnome.shell disable-user-extensions`), `sill-linux extension install` and `status` say so.
 
 To remove it: `gnome-extensions uninstall sill-linux@saffsanity.github.io`.
 
