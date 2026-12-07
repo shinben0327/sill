@@ -144,7 +144,7 @@ impl Config {
 
     /// Saves `config.toml`.
     pub fn save(&self, store: &Store) -> Result<()> {
-        let text = format!("# sill-linux settings (LinuxHost/README.md)\n{}", toml::to_string_pretty(self)?);
+        let text = format!("# sill-linux settings (RustHost/README.md)\n{}", toml::to_string_pretty(self)?);
         store.write_secret("config.toml", text.as_bytes())
     }
 

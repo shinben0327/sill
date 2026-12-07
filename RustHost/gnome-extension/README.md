@@ -72,7 +72,7 @@ client draws around it), `monitor i`, `workspace i` (-1: every workspace),
 Mutter streams a window as a picture the size of its monitor with the window's *buffer* at the
 top left: the frame plus the shadows a client-side-decorated window draws. Pointer positions for
 the stream are in that picture. The host crops the picture to the frame (`buffer` → `frame`
-offset) and adds the same offset to pointer positions (`LinuxHost/crates/sill-host/src/screen.rs`,
+offset) and adds the same offset to pointer positions (`RustHost/crates/sill-host/src/screen.rs`,
 `window_crop`).
 
 ## Thumbnails
@@ -112,7 +112,7 @@ button), so a view closed with the desktop's own keyboard is never mistaken for 
 
 ## Testing
 
-`LinuxHost/scripts/headless-test.sh` installs this checkout's extension into a private headless
+`RustHost/scripts/headless-test.sh` installs this checkout's extension into a private headless
 GNOME Shell and runs the window tests against it (`the_gnome_windows_are_listed_streamed_and_commanded`),
 and the pointer and gestures (`tests/gnome_pointer.rs`).
 

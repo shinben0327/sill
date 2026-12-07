@@ -16,7 +16,7 @@
 // this user's session; it lists and arranges windows, reports the pointer (where it is and its
 // picture) and opens the shell's own views. It never reads the windows' contents.
 //
-// LinuxHost/gnome-extension/README.md describes the interface; LinuxHost/crates/sill-host/src/shell.rs
+// RustHost/gnome-extension/README.md describes the interface; RustHost/crates/sill-host/src/shell.rs
 // is its client.
 
 import Cogl from 'gi://Cogl';

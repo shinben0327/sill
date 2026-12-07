@@ -1,5 +1,5 @@
 //! The windows of the desktop, through the Sill Linux GNOME Shell extension
-//! (`LinuxHost/gnome-extension/`): list, focus, close, minimize, full screen, maximize, move and
+//! (`RustHost/gnome-extension/`): list, focus, close, minimize, full screen, maximize, move and
 //! resize, launch an app; and the pointer (where it is, its picture) and the shell's views for
 //! trackpad gestures. On the Mac these are the Accessibility and CGWindowList calls of
 //! `WindowCatalog`, `AppWindows` and `WindowSizer`, `NSCursor` and the gestures' shortcuts.

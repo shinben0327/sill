@@ -2,7 +2,7 @@
 //
 // The Sill Linux host's top-bar icon and menu: what Sill.app's menu bar item is on a Mac.
 //
-// It reads the running host over its control interface (LinuxHost/crates/sill-host/src/control.rs):
+// It reads the running host over its control interface (RustHost/crates/sill-host/src/control.rs):
 // `Status` is a JSON object, read again at each `Changed` signal and whenever the host comes or
 // goes on the bus. Everything it changes goes through the host (or, to start it, through systemd's
 // user manager), so the host's config.toml stays the one place settings live. With no host running

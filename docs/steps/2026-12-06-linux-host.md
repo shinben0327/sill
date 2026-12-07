@@ -309,13 +309,13 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   headless test shell is never locked: its `SetLockedHint` could land on the developer's real session.
 
 ### 2026-12-06 — M0 done
-- `LinuxHost/` workspace: `sill-protocol` (framing, video, blobs, messages, identity, pairing,
+- `RustHost/` workspace: `sill-protocol` (framing, video, blobs, messages, identity, pairing,
   version, text) and a stub `sill-host`. 27 tests, among them every pairing/Mac ID/tag/base64url
   vector of Tests/checks/protocol.
 - The self-signed certificate checked with OpenSSL: parses as X.509 v3, self-signature verifies,
   and `openssl pkey | sha256` of its key equals our SPKI fingerprint.
 - Clippy pedantic on, with `doc_markdown`, `missing_panics_doc`, `unreadable_literal` allowed
-  (reasons in LinuxHost/Cargo.toml).
+  (reasons in RustHost/Cargo.toml).
 
 ### 2026-12-07 — Decision: sound's encoder
 
@@ -398,7 +398,7 @@ What the first iPhone test asked for, and where each request stands:
     keeps fdk-aac out of default builds; disabling upstream's macOS workflows in the fork; a NOTICE
     or README line that this is a derived work (README line added); the `cargo doc` warnings (an
     ambiguous `[pointer]` link in lib.rs, `<app>` in main.rs:89); `docs/LAYOUT.md` not listing
-    `LinuxHost/`.
+    `RustHost/`.
 
 Learned from the iPhone test:
 
@@ -562,3 +562,7 @@ extension never ran, and without it the host's desktop had no apps either.
   recolours symbolic icons by fill), Apache-2.0 as `design/AppIcon.svg` is.
 - Checked in a private headless shell with a probe extension that fills the menu, opens it and
   the Resolution submenu, measures it and takes screenshots (not committed).
+
+### 2026-12-07 — `LinuxHost/` is now `RustHost/`
+- The user agreed (docs/windows-host-plan.md §7): the directory will hold the Windows host too.
+  Paths in this file were changed to match; nothing else moved.

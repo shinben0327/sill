@@ -2,7 +2,7 @@
 
 A host for Linux (GNOME on Wayland) that the unmodified Sill app for iPhone and iPad, as the App
 Store ships it, pairs with and streams from, as it does with Sill for Mac. It lives in
-`LinuxHost/` of this fork, written in Rust, beside the Swift Mac host it mirrors. Started
+`RustHost/` of this fork, written in Rust, beside the Swift Mac host it mirrors. Started
 2026-12-06 on branch `linux-host`; the work log is `docs/steps/2026-12-06-linux-host.md`.
 
 ## 1. Goal and the bar
@@ -44,7 +44,7 @@ backend can implement the same traits, §3.3); running without a logged-in GNOME
 ### 3.1 Crates
 
 ```
-LinuxHost/
+RustHost/
   Cargo.toml                 workspace
   crates/
     sill-protocol/           the wire: pure Rust, no I/O. Mirrors Sources/StreamProtocol/.
@@ -151,7 +151,7 @@ fp_mac, 600,000, 32). Five wrong tries close the window; a window lasts 5 minute
 - The Linux host identifies itself honestly: `hostVersion` is the Linux host's own version, and
   `macName` is the machine's name. Where the device says "Mac", that is the device's wording.
 - Upstream conventions (CLAUDE.md "Conventions": Swift and Apple frameworks only) govern the Mac
-  and iOS code; `LinuxHost/` is its own Rust project with its own rules (LinuxHost/README.md).
+  and iOS code; `RustHost/` is its own Rust project with its own rules (RustHost/README.md).
 
 ## 6. Milestones
 
@@ -159,7 +159,7 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 
 ### M0 — foundations
 - [x] Branch, this plan, the step file
-- [x] Cargo workspace, CI-quality lints (fmt, clippy -D warnings), README for LinuxHost
+- [x] Cargo workspace, CI-quality lints (fmt, clippy -D warnings), README for RustHost
 - [x] sill-protocol: framing (header, kinds, caps, reader), ParameterSets, ImageBlob, Annex B conversion
 - [x] sill-protocol: Base64URL, SPKI DER/fingerprint, Mac ID, self-signed certificate, signed MacInfo
 - [x] sill-protocol: pairing code (Damm), proofs, recognition tag, pair link — with upstream vectors
@@ -208,11 +208,11 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 - [x] Locked screen (`lock.rs`, `console.rs`): the Mac's three readings from logind (`Active`, `LockedHint`) and GNOME's screen shield, an unknown counting as locked, the 2 s settle; the list without windows saying `locked`/`offConsole`, a window giving way to the Desktop (a still that says why, `Pipeline::still`: GNOME Shell stops every capture and remote input at its lock screen) and coming back after the unlock; no thumbnails, icons, apps, clipboard, pointer, gestures, launches; no input; the pairing ask answers `locked`; the gate in each session's reader and writer; `SILL_TEST_LOCKED_FILE`
 
 ### M6 — ship
-- [x] systemd user service, install script, docs for users: `sill-linux install|open|uninstall` (`service.rs`), the top-bar menu (extension version 3, `indicator.js`), LinuxHost/README.md
-- [ ] Packaging (deb or a release tarball), CI workflow for LinuxHost
+- [x] systemd user service, install script, docs for users: `sill-linux install|open|uninstall` (`service.rs`), the top-bar menu (extension version 3, `indicator.js`), RustHost/README.md
+- [ ] Packaging (deb or a release tarball), CI workflow for RustHost
 
 ## 7. Open questions
 
 1. Name for the fork's Linux host when published ("Sill for Linux" needs the Sill author's blessing
    since it is their name; otherwise a neutral name with "compatible with Sill").
-2. Upstream contribution vs. a standing fork: the code is separate (`LinuxHost/`), so either works.
+2. Upstream contribution vs. a standing fork: the code is separate (`RustHost/`), so either works.
