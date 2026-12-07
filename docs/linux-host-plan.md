@@ -200,12 +200,12 @@ Each item lands as its own commit with tests and doc updates. Checked items are 
 - [x] Launch (kind 7): the app's first new window streams to the device that asked
 
 ### M5 — parity features
-- [ ] Host settings (16/17): quality, resolution, frame rate, sound
-- [ ] Clipboard (32) via Mutter selection
-- [ ] Sound (43) AAC-ELD from the PipeWire monitor
-- [ ] Cursor shape (14), Mac pointer (26), gestures (28), key repeat
-- [ ] Remote door on Tailscale addresses, MacInfo addresses, Remote Access setting
-- [ ] Locked screen (`locked` list, placeholder frame)
+- [x] Host settings (16/17): quality, sharpness (Standard scales down), frame rate (fastest device, held to the refresh rate), Prioritize speed; Send Audio kept with a note until sound (`quality.rs`)
+- [x] Clipboard (32) via Mutter's remote-desktop clipboard, text both ways, the Mac's rules (`clipboard.rs`); closed while the screen is locked
+- [ ] Sound (43) AAC-ELD from the PipeWire monitor. Wire done (`sill-protocol::audio`, the Swift vectors). Encoder decided by the user (2026-12-07): the vendored `fdk-aac` crate behind an optional cargo feature (`sound`), off by default, so the default build has no non-free code; without it Send Audio stays a setting with a note
+- [x] The pointer drawn on devices: left out of the picture, its shape (14) and where it is (26) by the Mac's rules, through extension version 2 (`pointer.rs`); gestures (28) as GNOME's overview, app grid, workspaces and a Show Desktop (`gesture.rs`); held keys repeat (Wayland clients) and stop when a device goes quiet, checked end to end
+- [x] Remote door (`remote.rs`): runs while Remote Access is on or a pairing window opened here is up, never another port, retried every 30 s; `remoteOff`/`internetOff`/`busy`; kind 18 with the addresses (`reach.rs`: MagicDNS from tailscaled, VPN, LAN, and with the internet switch the address name, NAT-PMP router address, a stable IPv6), sent again when it changes; `sill-linux remote on|off|internet|address-name` (D-Bus or `config.toml`); the strict address parser (`sill-protocol::address`, the Swift table)
+- [x] Locked screen (`lock.rs`, `console.rs`): the Mac's three readings from logind (`Active`, `LockedHint`) and GNOME's screen shield, an unknown counting as locked, the 2 s settle; the list without windows saying `locked`/`offConsole`, a window giving way to the Desktop (the lock screen; off console a black still, `Pipeline::still`) and coming back after the unlock; no thumbnails, icons, apps, clipboard, pointer, gestures, launches; input from paired devices only at the lock screen; the pairing ask answers `locked`; the gate in each session's reader and writer; `SILL_TEST_LOCKED_FILE`
 
 ### M6 — ship
 - [ ] systemd user service, install script, docs for users (LinuxHost/README.md)

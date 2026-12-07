@@ -6,8 +6,10 @@
 //!
 //! | Module | Swift source | What |
 //! |---|---|---|
+//! | [`address`] | AddressParser.swift | the strict parser for addresses people type and links carry |
 //! | [`framing`] | StreamMessage.swift | the 14-byte header, message kinds, payload caps, a reader |
 //! | [`video`] | StreamMessage.swift | kind 0 parameter sets, Annex B → length-prefixed frames |
+//! | [`audio`] | Audio.swift | kind 43, the host's sound: its format and packets |
 //! | [`blobs`] | Switcher.swift (`ImageBlob`) | kind 3 thumbnails and kind 4 icons |
 //! | [`messages`] | Switcher, Input, Viewport, HostSettings, Remote, Compatibility… | the JSON payloads |
 //! | [`identity`] | RemoteIdentity.swift, Remote.swift | keys, SPKI pins, Mac ID, certificate, kind 18 |
@@ -18,6 +20,8 @@
 //! The compatibility floor (docs/COMPATIBILITY.md) binds this crate as it binds the Swift one:
 //! additive changes only, and nothing new sent to a peer that did not say it takes it.
 
+pub mod address;
+pub mod audio;
 pub mod blobs;
 pub mod framing;
 pub mod identity;

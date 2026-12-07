@@ -9,19 +9,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sill_host::capture::CaptureEvent;
+use sill_host::clipboard::{Board, NoBoard, OpenBoard};
 use sill_host::coordinator::Coordinator;
 use sill_host::desktop::{Desktop, DesktopWindow, NoDesktop, WindowAction, Work};
 use sill_host::door::{self, read_one};
 use sill_host::host::{Door, Host, HostEvent};
 use sill_host::input::{axis, button, Action, InputSink};
 use sill_host::keys::{code, KeyAction};
+use sill_host::pointer::{PointerEvent, Sprite};
 use sill_host::screen::{NoScreen, Request, Running, Screen, Starting, Target};
 use sill_host::store::Store;
 use sill_host::tls;
 use sill_protocol::framing::{caps, Kind, Message, MessageReader};
 use sill_protocol::identity::{base64url, Fingerprint, Identity};
 use sill_protocol::messages::{
-    self, Hello, HostSettingsState, LaunchApp, PairRequest, PairResult, StreamSource, WindowCommand, WindowList,
+    self, Hello, HostSettingsState, LaunchApp, MacPointer, PairRequest, PairResult, StreamSource, WindowCommand,
+    WindowList,
 };
 use sill_protocol::pairing::proof;
 use sill_protocol::video::{AccessUnit, ParameterSets};
@@ -47,10 +50,16 @@ async fn start_host_with(screen: Arc<dyn Screen>) -> TestHost {
 }
 
 async fn start_host_on(screen: Arc<dyn Screen>, desktop: Arc<dyn Desktop>) -> TestHost {
+    start_host_full(screen, desktop, Arc::new(NoBoard)).await
+}
+
+async fn start_host_full(screen: Arc<dyn Screen>, desktop: Arc<dyn Desktop>, board: Arc<dyn Board>) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::load_with(Store::open(dir.path()).unwrap(), true).unwrap();
+    // No witnesses run here: the screen reads unlocked unless a test locks it.
+    host.gate().set(sill_host::lock::Reading::Unlocked);
     let (tx, rx) = mpsc::channel(64);
-    tokio::spawn(Coordinator::new(Arc::clone(&host), desktop, screen).run(rx));
+    tokio::spawn(Coordinator::new(Arc::clone(&host), desktop, screen).with_clipboard(board).run(rx));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(door::serve(Arc::clone(&host), listener, Door::Home, tx.clone()));
@@ -243,15 +252,21 @@ async fn a_wrong_host_key_is_refused_by_the_device() {
 struct FakeScreen {
     starts: AtomicUsize,
     targets: std::sync::Mutex<Vec<Target>>,
+    /// What each start was asked to run at.
+    wanted: std::sync::Mutex<Vec<sill_host::quality::Wanted>>,
     running: Arc<AtomicUsize>,
     input: Arc<RecordingSink>,
+    /// Whether each start left the pointer out of the picture.
+    pointer_apart: std::sync::Mutex<Vec<bool>>,
 }
 
 struct FakeRunning {
     want_keyframe: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
     running: Arc<AtomicUsize>,
-    input: Arc<RecordingSink>,
+    /// None for the placeholder, which takes no input.
+    input: Option<Arc<RecordingSink>>,
+    wanted: sill_host::quality::Wanted,
 }
 
 /// Keeps every input action it is given.
@@ -288,6 +303,9 @@ impl Running for FakeRunning {
         self.want_keyframe.store(true, Ordering::SeqCst);
     }
     fn set_bitrate(&self, _bitrate: u32) {}
+    fn running(&self) -> sill_host::quality::Wanted {
+        self.wanted
+    }
     fn software_encoder(&self) -> bool {
         false
     }
@@ -295,10 +313,14 @@ impl Running for FakeRunning {
         Some((1180, 820))
     }
     fn input(&self) -> Option<Arc<dyn InputSink>> {
-        Some(Arc::clone(&self.input) as Arc<dyn InputSink>)
+        self.input.as_ref().map(|i| Arc::clone(i) as Arc<dyn InputSink>)
     }
     fn scale(&self) -> f64 {
         2.0
+    }
+    fn area(&self) -> Option<sill_host::pointer::Area> {
+        // The 1180×820 picture of a 200 % monitor at the desktop's top left.
+        Some(sill_host::pointer::Area { x: 0.0, y: 0.0, width: 590.0, height: 410.0 })
     }
 }
 
@@ -312,10 +334,13 @@ impl Drop for FakeRunning {
 impl Screen for FakeScreen {
     fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
         self.starts.fetch_add(1, Ordering::SeqCst);
-        self.targets.lock().unwrap().push(request.target);
+        self.targets.lock().unwrap().push(request.target.clone());
+        self.wanted.lock().unwrap().push(request.wanted);
+        self.pointer_apart.lock().unwrap().push(request.pointer_apart);
+        let wanted = request.wanted;
         self.running.fetch_add(1, Ordering::SeqCst);
         let running = Arc::clone(&self.running);
-        let input = Arc::clone(&self.input);
+        let input = (request.target != Target::Placeholder).then(|| Arc::clone(&self.input));
         Box::pin(async move {
             let want_keyframe = Arc::new(AtomicBool::new(false));
             let wants = Arc::clone(&want_keyframe);
@@ -334,7 +359,7 @@ impl Screen for FakeScreen {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             });
-            Ok(Box::new(FakeRunning { want_keyframe, task, running, input }) as Box<dyn Running>)
+            Ok(Box::new(FakeRunning { want_keyframe, task, running, input, wanted }) as Box<dyn Running>)
         })
     }
 }
@@ -422,6 +447,55 @@ async fn picking_the_desktop_streams_parameter_sets_then_a_keyframe_then_deltas(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(screen.running.load(Ordering::SeqCst), 0, "no device, no stream");
+}
+
+#[tokio::test]
+async fn settings_and_a_faster_device_restart_the_stream_a_new_bitrate_does_not() {
+    let screen = Arc::new(FakeScreen::default());
+    let t = start_host_with(Arc::clone(&screen) as Arc<dyn Screen>).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let device = Identity::generate();
+    let mut tls =
+        dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+    let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+    until(&mut tls, &mut reader, Kind::AppList).await;
+    let send = |kind, payload| Message::new(kind, payload).to_bytes().unwrap();
+    let change = |json: serde_json::Value| send(Kind::ChangeSettings, serde_json::to_vec(&json).unwrap());
+    let state = |m: Message| messages::decode::<HostSettingsState>(&m.payload).unwrap();
+
+    tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Desktop {}))).await.unwrap();
+    until(&mut tls, &mut reader, Kind::ParameterSets).await;
+    let first = screen.wanted.lock().unwrap()[0];
+    assert_eq!((first.fps, first.bitrate, first.prioritize_speed), (60, 15_000_000, false), "the defaults");
+
+    // A new bitrate is changed while the stream runs: it says so, and does not start again.
+    tls.write_all(&change(serde_json::json!({"token": 1, "bitrate": 40_000_000}))).await.unwrap();
+    let answer = state(until(&mut tls, &mut reader, Kind::HostSettings).await);
+    assert_eq!((answer.answering, answer.settings.bitrate), (Some(1), 40_000_000));
+    assert_eq!(answer.audio_note.as_deref(), Some("Sound isn't sent from Linux yet."));
+    assert_eq!(screen.starts.load(Ordering::SeqCst), 1);
+
+    // Standard sharpness starts it again, at the new settings.
+    tls.write_all(&change(serde_json::json!({"token": 2, "captureScale": 1.0}))).await.unwrap();
+    until(&mut tls, &mut reader, Kind::HostSettings).await;
+    until(&mut tls, &mut reader, Kind::ParameterSets).await;
+    let second = *screen.wanted.lock().unwrap().last().unwrap();
+    assert_eq!(screen.starts.load(Ordering::SeqCst), 2);
+    assert_eq!((second.capture_scale, second.bitrate), (1.0, 40_000_000));
+
+    // 120 fps allowed, but the device says nothing: 60 still, nothing starts.
+    tls.write_all(&change(serde_json::json!({"maxFPS": 120}))).await.unwrap();
+    until(&mut tls, &mut reader, Kind::HostSettings).await;
+    assert_eq!(screen.starts.load(Ordering::SeqCst), 2);
+    // A ProMotion device asks for 120: it starts again at 120.
+    let viewport = serde_json::json!({"width": 1024, "height": 768, "fps": 120});
+    tls.write_all(&send(Kind::Viewport, serde_json::to_vec(&viewport).unwrap())).await.unwrap();
+    until(&mut tls, &mut reader, Kind::ParameterSets).await;
+    assert_eq!(screen.starts.load(Ordering::SeqCst), 3);
+    assert_eq!(screen.wanted.lock().unwrap().last().unwrap().fps, 120);
+    // The settings file kept what the device chose.
+    let saved = t.host.config().stream;
+    assert_eq!((saved.bitrate, saved.capture_scale, saved.max_fps), (40_000_000, 1.0, 120));
 }
 
 /// The real thing: Mutter, PipeWire and the encoder, through a session. Needs a GNOME session, so
@@ -580,6 +654,27 @@ async fn the_gnome_desktop_takes_input() {
         .map(|l| l.split(' ').nth(1).unwrap().parse::<f64>().unwrap())
         .sum();
     assert!((scrolled - 80.0).abs() < 1.0, "content up by a tenth of 800 px is the view down by 80:\n{log}");
+
+    // A held key repeats, as the desktop's own keyboard does (Wayland clients repeat it: the
+    // desktop's delay, 500 ms, then its rate), while the device keeps pinging...
+    let presses = |log: &str, keyval: &str| log.lines().filter(|l| l.starts_with("KEY ") && l.contains(keyval)).count();
+    let ping = send(Kind::Ping, 0f64.to_be_bytes().to_vec());
+    tls.write_all(&input(serde_json::json!({"key": {"hidUsage": 0x05, "down": true, "modifiers": 0}}))).await.unwrap();
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        tls.write_all(&ping).await.unwrap();
+    }
+    tls.write_all(&input(serde_json::json!({"key": {"hidUsage": 0x05, "down": false, "modifiers": 0}}))).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let held = presses(&std::fs::read_to_string(&probe).unwrap(), " 0x62 ");
+    assert!(held >= 5, "B held for a second repeats: {held} presses");
+    // ...and stops when it goes quiet with the key down, rather than typing on through a stall.
+    tls.write_all(&input(serde_json::json!({"key": {"hidUsage": 0x06, "down": true, "modifiers": 0}}))).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2_000)).await;
+    let quiet = presses(&std::fs::read_to_string(&probe).unwrap(), " 0x63 ");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let later = presses(&std::fs::read_to_string(&probe).unwrap(), " 0x63 ");
+    assert!(quiet >= 1 && quiet == later, "C held by a silent device stops: {quiet}, then {later}");
 }
 
 /// A desktop whose windows the test sets, and which keeps what it was asked to do.
@@ -652,6 +747,7 @@ fn window(key: u64, title: &str, app_id: &str) -> DesktopWindow {
         frame_offset: (0, 0),
         fullscreen: false,
         scale: 1.0,
+        on_screen: true,
     }
 }
 
@@ -786,13 +882,23 @@ async fn gnome_windows(probe: std::path::PathBuf) {
 
     // Streamed alone: its own size, at scale 1.
     tls.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: window.id }))).await.unwrap();
-    let running = loop {
-        let m = until(&mut tls, &mut reader, Kind::HostSettings).await;
-        if let Some(stream) = messages::decode::<HostSettingsState>(&m.payload).unwrap().stream {
-            break stream;
+    // What runs, and where the pointer is: left out of the picture, the device is told (the
+    // window fills the monitor, so the pointer is over it).
+    let (mut running, mut pointer) = (None, None);
+    while running.is_none() || pointer.is_none() {
+        let m = next_message(&mut tls, &mut reader, true).await;
+        match m.kind {
+            Kind::HostSettings => {
+                running = running.or(messages::decode::<HostSettingsState>(&m.payload).unwrap().stream);
+            }
+            Kind::MacPointer => pointer = messages::decode::<MacPointer>(&m.payload),
+            _ => {}
         }
-    };
+    }
+    let running = running.unwrap();
     assert_eq!((running.width, running.height), (1280, 800));
+    let pointer = pointer.unwrap();
+    assert_eq!((pointer.inside, pointer.seen), (Some(true), Some(0)), "{pointer:?}");
 
     // A click a quarter of the way in lands there in the window.
     let input = |event: serde_json::Value| send(Kind::Input, serde_json::to_vec(&event).unwrap());
@@ -938,4 +1044,467 @@ async fn a_streamed_window_is_sized_to_the_device_and_put_back() {
     list_where(&mut tls, &mut reader, |l| l.windows.first().is_some_and(|w| w.id == 2 && w.width == 390)).await;
     t.events.send(sill_host::session::Event::Shutdown).await.unwrap();
     assert_eq!(desktop.acted(6).await.last(), Some(&(2, place(0, 0, 800, 600))));
+}
+
+/// A clipboard that keeps what it is set to and copies what the test sends.
+#[derive(Default)]
+struct FakeBoard {
+    set: Arc<std::sync::Mutex<Vec<String>>>,
+    copies: Arc<std::sync::Mutex<Option<mpsc::Sender<String>>>>,
+}
+
+struct FakeOpenBoard(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl OpenBoard for FakeOpenBoard {
+    fn set(&self, text: String) {
+        self.0.lock().unwrap().push(text);
+    }
+}
+
+impl Board for FakeBoard {
+    fn available(&self) -> bool {
+        true
+    }
+    fn open(&self, copies: mpsc::Sender<String>) -> Work<Box<dyn OpenBoard>> {
+        *self.copies.lock().unwrap() = Some(copies);
+        let open = FakeOpenBoard(Arc::clone(&self.set));
+        Box::pin(async move { Ok(Box::new(open) as Box<dyn OpenBoard>) })
+    }
+}
+
+#[tokio::test]
+async fn the_clipboard_is_shared_between_the_desktop_and_devices() {
+    let board = Arc::new(FakeBoard::default());
+    let t = start_host_full(Arc::new(NoScreen), Arc::new(NoDesktop), Arc::clone(&board) as Arc<dyn Board>).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let send = |kind, payload: &[u8]| Message::new(kind, payload.to_vec()).to_bytes().unwrap();
+    let mut devices = Vec::new();
+    for _ in 0..2 {
+        let device = Identity::generate();
+        let mut tls =
+            dial(t.addr, &device, sill_protocol::ALPN_SESSION, Some(*t.host.identity().fingerprint())).await.unwrap();
+        let mut reader = MessageReader::new(caps::MAX_FRAME_PAYLOAD);
+        let list: WindowList = messages::decode(&until(&mut tls, &mut reader, Kind::WindowList).await.payload).unwrap();
+        assert_eq!(list.clipboard, Some(1), "the host says it shares the clipboard");
+        until(&mut tls, &mut reader, Kind::AppList).await;
+        tls.write_all(&send(Kind::Clipboard, b"{}")).await.unwrap();
+        devices.push((tls, reader));
+    }
+
+    // Copied on the desktop: both devices get it.
+    let desktop = loop {
+        if let Some(tx) = board.copies.lock().unwrap().clone() {
+            break tx;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    // The second subscription may still be on its way: wait for the hub to have both.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    desktop.send("copied".into()).await.unwrap();
+    for (tls, reader) in &mut devices {
+        let m = until(tls, reader, Kind::Clipboard).await;
+        assert_eq!(m.payload, br#"{"text":"copied"}"#);
+    }
+
+    // The first device's text: the desktop's clipboard, and the second device's.
+    let (tls, _) = &mut devices[0];
+    tls.write_all(&send(Kind::Clipboard, br#"{"text":"from a phone"}"#)).await.unwrap();
+    let (tls, reader) = &mut devices[1];
+    assert_eq!(until(tls, reader, Kind::Clipboard).await.payload, br#"{"text":"from a phone"}"#);
+    assert_eq!(*board.set.lock().unwrap(), ["from a phone"]);
+}
+
+/// A desktop that reports its pointer and takes gestures: the test moves the pointer and changes
+/// its picture through the channel the coordinator gives it.
+#[derive(Default)]
+struct PointerDesktop {
+    events: std::sync::Mutex<Option<mpsc::Sender<PointerEvent>>>,
+    gestures: std::sync::Mutex<Vec<String>>,
+}
+
+impl PointerDesktop {
+    /// The coordinator's channel, once it watches.
+    async fn watched(&self) -> mpsc::Sender<PointerEvent> {
+        for _ in 0..200 {
+            if let Some(tx) = self.events.lock().unwrap().clone() {
+                return tx;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the coordinator never watched the pointer");
+    }
+}
+
+impl Desktop for PointerDesktop {
+    fn watch(&self, _updates: mpsc::Sender<Vec<DesktopWindow>>) -> Work<()> {
+        Box::pin(async { Ok(()) })
+    }
+    fn act(&self, _key: u64, _action: WindowAction) -> Work<bool> {
+        Box::pin(async { Ok(true) })
+    }
+    fn launch(&self, _app_id: &str) -> Work<bool> {
+        Box::pin(async { Ok(false) })
+    }
+    fn apps(&self) -> Work<sill_host::apps::Apps> {
+        Box::pin(async { Ok(sill_host::apps::Apps::default()) })
+    }
+    fn thumbnail(&self, _key: u64, _width: u32, _height: u32) -> Work<Option<Vec<u8>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn reports_pointer(&self) -> bool {
+        true
+    }
+    fn pointer(&self, events: mpsc::Sender<PointerEvent>) -> Work<()> {
+        *self.events.lock().unwrap() = Some(events.clone());
+        Box::pin(async move {
+            events.closed().await;
+            Ok(())
+        })
+    }
+    fn takes_gestures(&self) -> bool {
+        true
+    }
+    fn gesture(&self, gesture: &str) -> Work<String> {
+        self.gestures.lock().unwrap().push(gesture.to_owned());
+        Box::pin(async { Ok("the overview".to_owned()) })
+    }
+}
+
+#[tokio::test]
+async fn devices_draw_the_pointer_where_the_desktop_has_it_and_gestures_reach_it() {
+    let screen = Arc::new(FakeScreen::default());
+    let desktop = Arc::new(PointerDesktop::default());
+    let t = start_host_on(Arc::clone(&screen) as Arc<dyn Screen>, Arc::clone(&desktop) as Arc<dyn Desktop>).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let fingerprint = Some(*t.host.identity().fingerprint());
+    let send = |kind, payload| Message::new(kind, payload).to_bytes().unwrap();
+    let (a, b) = (Identity::generate(), Identity::generate());
+    let mut tls_a = dial(t.addr, &a, sill_protocol::ALPN_SESSION, fingerprint).await.unwrap();
+    let mut tls_b = dial(t.addr, &b, sill_protocol::ALPN_SESSION, fingerprint).await.unwrap();
+    let (mut reader_a, mut reader_b) =
+        (MessageReader::new(caps::MAX_FRAME_PAYLOAD), MessageReader::new(caps::MAX_FRAME_PAYLOAD));
+    let list: WindowList = messages::decode(&until(&mut tls_a, &mut reader_a, Kind::WindowList).await.payload).unwrap();
+    assert_eq!(list.gestures, Some(1), "a desktop that takes gestures says so");
+    until(&mut tls_a, &mut reader_a, Kind::AppList).await;
+    until(&mut tls_b, &mut reader_b, Kind::AppList).await;
+
+    // A streams the Desktop: the pointer is left out of the picture, and the desktop watched.
+    tls_a.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Desktop {}))).await.unwrap();
+    let pointer = desktop.watched().await;
+    assert_eq!(*screen.pointer_apart.lock().unwrap(), [true]);
+    let sprite = Sprite { png: vec![0x89, b'P', b'N', b'G'], hotspot: (4.0, 4.0), size: (24.0, 24.0) };
+    pointer.send(PointerEvent::Shape(sprite)).await.unwrap();
+    pointer.send(PointerEvent::Moved(295.0, 205.0)).await.unwrap();
+
+    // Both devices get its picture and its place: the middle of the picture.
+    let middle = MacPointer { x: Some(0.5), y: Some(0.5), inside: Some(true), seen: Some(0) };
+    for (tls, reader) in [(&mut tls_a, &mut reader_a), (&mut tls_b, &mut reader_b)] {
+        let shape = until(tls, reader, Kind::CursorShape).await;
+        let shape = sill_protocol::blobs::decode_cursor_shape(&shape.payload).unwrap();
+        assert_eq!((shape.hotspot, shape.size, shape.png), ((4.0, 4.0), (24.0, 24.0), &b"\x89PNG"[..]));
+        let at: MacPointer = messages::decode(&until(tls, reader, Kind::MacPointer).await.payload).unwrap();
+        assert_eq!(at, middle);
+    }
+
+    // A moves it: B sees where it went, A is sent nothing (it draws its own).
+    // Input goes once the stream's size is known; the virtual devices' warm-up comes first.
+    assert_eq!(screen.input.take(4).await.len(), 4);
+    let input = |event: serde_json::Value| send(Kind::Input, serde_json::to_vec(&event).unwrap());
+    tls_a.write_all(&input(serde_json::json!({"pointer": {"_0": "move", "x": 0.25, "y": 0.25}}))).await.unwrap();
+    screen.input.take(1).await; // read by the host
+    pointer.send(PointerEvent::Moved(147.5, 102.5)).await.unwrap();
+    let at: MacPointer = messages::decode(&until(&mut tls_b, &mut reader_b, Kind::MacPointer).await.payload).unwrap();
+    assert_eq!(at, MacPointer { x: Some(0.25), y: Some(0.25), ..middle });
+
+    // After the settle the desktop's own mouse moves it: A is told again, with its one input.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    pointer.send(PointerEvent::Moved(442.5, 307.5)).await.unwrap();
+    let at: MacPointer = messages::decode(&until(&mut tls_a, &mut reader_a, Kind::MacPointer).await.payload).unwrap();
+    assert_eq!(at, MacPointer { x: Some(0.75), y: Some(0.75), inside: Some(true), seen: Some(1) });
+
+    // A gesture reaches the desktop.
+    let swipe = messages::TrackpadGesture { gesture: "swipeUp".into(), fingers: Some(3) };
+    tls_a.write_all(&send(Kind::Gesture, messages::encode(&swipe))).await.unwrap();
+    for _ in 0..200 {
+        if !desktop.gestures.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(*desktop.gestures.lock().unwrap(), ["swipeUp"]);
+}
+
+/// Waits until the remote door listens (`Some(port)`) or has closed (`None`).
+async fn remote_door(host: &Host, open: bool) -> Option<u16> {
+    for _ in 0..200 {
+        let listening = host.reach().listening;
+        if listening.is_some() == open {
+            return listening;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the remote door did not {}", if open { "open" } else { "close" });
+}
+
+async fn session(addr: SocketAddr, device: &Identity, host: &Host) -> (TlsStream<TcpStream>, MessageReader) {
+    let mut tls = dial(addr, device, sill_protocol::ALPN_SESSION, Some(*host.identity().fingerprint())).await.unwrap();
+    tls.write_all(&Message::new(Kind::Hello, messages::encode(&Hello::default())).to_bytes().unwrap()).await.unwrap();
+    (tls, MessageReader::new(caps::MAX_FRAME_PAYLOAD))
+}
+
+async fn mac_info(tls: &mut TlsStream<TcpStream>, reader: &mut MessageReader) -> sill_protocol::identity::MacInfo {
+    let m = until(tls, reader, Kind::MacInfo).await;
+    messages::decode::<sill_protocol::identity::SignedMacInfo>(&m.payload).unwrap().verified().unwrap().0
+}
+
+async fn goodbye(tls: &mut TlsStream<TcpStream>, reader: &mut MessageReader) -> String {
+    messages::decode::<messages::Goodbye>(&until(tls, reader, Kind::Goodbye).await.payload).unwrap().reason
+}
+
+#[tokio::test]
+async fn the_remote_door_pairs_follows_remote_access_and_says_why_it_closes() {
+    let t = start_host().await;
+    t.host.update_config(|c| c.remote_port = 0).unwrap(); // any free port, on 127.0.0.1
+    tokio::spawn(sill_host::remote::run(
+        Arc::clone(&t.host),
+        t.events.clone(),
+        sill_host::remote::Bind("127.0.0.1".parse().unwrap()),
+    ));
+    let mut events = t.host.subscribe();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(t.host.reach().listening, None, "Remote Access is off and no window is open");
+
+    // A window opened here runs the door, Remote Access off or not: a device pairs through it.
+    t.host.open_pairing(None);
+    let port = remote_door(&t.host, true).await.unwrap();
+    let remote: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let code = loop {
+        if let HostEvent::PairingOffer { code, .. } = events.recv().await.unwrap() {
+            break code;
+        }
+    };
+    let device = Identity::generate();
+    let host_fp = *t.host.identity().fingerprint();
+    let key = tokio::task::spawn_blocking(move || proof::code_key(&code, &host_fp).unwrap()).await.unwrap();
+    let typed = PairRequest {
+        v: 1,
+        method: "code".into(),
+        proof: base64url::encode(&proof::device_proof(&key, device.fingerprint(), &host_fp)),
+        name: "Away iPhone".into(),
+        model: None,
+        cable: None,
+    };
+    let mut result = pair_request(remote, &device, &typed).await.0;
+    while result.reason.as_deref() == Some("busy") {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        result = pair_request(remote, &device, &typed).await.0;
+    }
+    assert!(result.ok, "paired at the remote door: {result:?}");
+    // The window is used, so the door has no reason to run.
+    remote_door(&t.host, false).await;
+
+    // At home, a session that stays: it hears of Remote Access through kind 18 and is never cut off.
+    let (mut home, mut home_reader) = session(t.addr, &device, &t.host).await;
+    let first = mac_info(&mut home, &mut home_reader).await;
+    assert!(!first.remote_access && first.addresses.is_empty());
+
+    // Remote Access on: the door opens, and every device gets kind 18 again.
+    t.host.update_config(|c| c.remote_access = true).unwrap();
+    let port = remote_door(&t.host, true).await.unwrap();
+    let remote: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let again = mac_info(&mut home, &mut home_reader).await;
+    assert!(again.remote_access && !again.internet);
+    assert_eq!(again.remote_port, port, "the port devices dial");
+    assert!(again.issued_at > first.issued_at);
+
+    // A session at the remote door gets its catalog with the same news.
+    let (mut away, mut away_reader) = session(remote, &device, &t.host).await;
+    assert_eq!(next_message(&mut away, &mut away_reader, true).await.kind, Kind::WindowList);
+    assert!(mac_info(&mut away, &mut away_reader).await.remote_access);
+
+    // Remote Access off: the remote session is told why; the home one carries on.
+    t.host.update_config(|c| c.remote_access = false).unwrap();
+    assert_eq!(goodbye(&mut away, &mut away_reader).await, "remoteOff");
+    assert!(!mac_info(&mut home, &mut home_reader).await.remote_access);
+    remote_door(&t.host, false).await;
+
+    // While a window opened here runs the door, a paired device that dials it is told
+    // `remoteOff`, not refused in the handshake.
+    t.host.open_pairing(None);
+    let port = remote_door(&t.host, true).await.unwrap();
+    let (mut early, mut early_reader) = session(format!("127.0.0.1:{port}").parse().unwrap(), &device, &t.host).await;
+    assert_eq!(goodbye(&mut early, &mut early_reader).await, "remoteOff");
+    // Turning Remote Access on and off again closes the window, and with it the door.
+    t.host.update_config(|c| c.remote_access = true).unwrap();
+    t.host.update_config(|c| c.remote_access = false).unwrap();
+    assert!(!t.host.pairing_open(), "Remote Access off closes a window opened here");
+    remote_door(&t.host, false).await;
+
+    // The home session never heard a goodbye.
+    let ping = Message::new(Kind::Ping, 1.0f64.to_bits().to_be_bytes().to_vec()).to_bytes().unwrap();
+    home.write_all(&ping).await.unwrap();
+    assert_eq!(until(&mut home, &mut home_reader, Kind::Pong).await.kind, Kind::Pong);
+}
+
+/// Pairs `device` by a typed code through a window opened here, at the home door.
+async fn pair_by_code(t: &TestHost, device: &Identity) {
+    let mut events = t.host.subscribe();
+    t.host.open_pairing(None);
+    let code = loop {
+        if let HostEvent::PairingOffer { code, .. } = events.recv().await.unwrap() {
+            break code;
+        }
+    };
+    let host_fp = *t.host.identity().fingerprint();
+    let key = tokio::task::spawn_blocking(move || proof::code_key(&code, &host_fp).unwrap()).await.unwrap();
+    let typed = PairRequest {
+        v: 1,
+        method: "code".into(),
+        proof: base64url::encode(&proof::device_proof(&key, device.fingerprint(), &host_fp)),
+        name: "Owner's iPhone".into(),
+        model: None,
+        cable: None,
+    };
+    // `busy`: the window paces its tries; try again after a moment.
+    let mut result = pair_request(t.addr, device, &typed).await.0;
+    while result.reason.as_deref() == Some("busy") {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        result = pair_request(t.addr, device, &typed).await.0;
+    }
+    assert!(result.ok, "{result:?}");
+}
+
+/// Everything that comes within `time`.
+async fn drain(tls: &mut TlsStream<TcpStream>, reader: &mut MessageReader, time: Duration) -> Vec<Message> {
+    let until = tokio::time::Instant::now() + time;
+    let mut out = Vec::new();
+    while let Ok(m) = tokio::time::timeout_at(until, next_message(tls, reader, true)).await {
+        out.push(m);
+    }
+    out
+}
+
+/// Sets the lock's reading, as the witnesses would, and tells the coordinator.
+async fn lock(t: &TestHost, r: sill_host::lock::Reading) {
+    t.host.gate().set(r);
+    t.events.send(sill_host::session::Event::LockChanged).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_locked_screen_shows_nothing_of_itself_and_only_its_owner_types_at_it() {
+    use sill_host::lock::Reading;
+    let screen = Arc::new(FakeScreen::default());
+    let notes = window(77, "Notes — Text Editor", "org.gnome.TextEditor");
+    let apps = sill_host::apps::Apps {
+        list: vec![messages::AppInfo { name: "Text Editor".into(), bundle_id: "org.gnome.TextEditor".into() }],
+        icons: [("org.gnome.TextEditor".to_owned(), b"\x89PNG icon".to_vec())].into(),
+    };
+    let desktop = Arc::new(FakeDesktop { initial: vec![notes], apps, ..FakeDesktop::default() });
+    let t = start_host_on(Arc::clone(&screen) as Arc<dyn Screen>, Arc::clone(&desktop) as Arc<dyn Desktop>).await;
+    t.host.update_config(|c| c.require_pairing = false).unwrap();
+    let owner = Identity::generate();
+    pair_by_code(&t, &owner).await;
+    let send = |kind, payload| Message::new(kind, payload).to_bytes().unwrap();
+    let input = |event: serde_json::Value| send(Kind::Input, serde_json::to_vec(&event).unwrap());
+    let click = |down: bool| {
+        input(serde_json::json!({"pointer": {"_0": if down {"leftDown"} else {"leftUp"}, "x": 0.5, "y": 0.5}}))
+    };
+
+    // The owner (paired) and a guest (not paired) watch the window.
+    let (mut owner_link, mut owner_in) = session(t.addr, &owner, &t.host).await;
+    let guest = Identity::generate();
+    let (mut guest_link, mut guest_in) = session(t.addr, &guest, &t.host).await;
+    list_where(&mut owner_link, &mut owner_in, |l| l.windows.len() == 1).await;
+    list_where(&mut guest_link, &mut guest_in, |l| l.windows.len() == 1).await;
+    owner_link.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: 1 }))).await.unwrap();
+    list_where(&mut owner_link, &mut owner_in, |l| l.active == StreamSource::Window { id: 1 }).await;
+    assert!(matches!(screen.targets.lock().unwrap().last(), Some(Target::Window { key: 77, .. })));
+
+    // The screen locks: the list loses its windows and says so; the lock screen streams.
+    lock(&t, Reading::ScreenLocked).await;
+    for (tls, reader) in [(&mut owner_link, &mut owner_in), (&mut guest_link, &mut guest_in)] {
+        let list = list_where(tls, reader, |l| l.locked == Some(true) && l.active == StreamSource::Desktop {}).await;
+        assert!(list.windows.is_empty() && list.off_console.is_none() && list.clipboard.is_none());
+    }
+    assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Monitor), "the lock screen");
+    assert!(!*screen.pointer_apart.lock().unwrap().last().unwrap(), "its pointer in its picture");
+    loop {
+        let m = until(&mut owner_link, &mut owner_in, Kind::Frame).await;
+        if m.is_keyframe {
+            break; // the lock screen's picture, and input aims at it
+        }
+    }
+    screen.input.take(4).await; // the new virtual devices' warm-up
+
+    // Only the owner types the password: the guest's click is dropped.
+    guest_link.write_all(&click(true)).await.unwrap();
+    guest_link.write_all(&click(false)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    owner_link.write_all(&click(true)).await.unwrap();
+    owner_link.write_all(&click(false)).await.unwrap();
+    let taken = screen.input.take(3).await;
+    assert_eq!(taken.len(), 3, "the owner's motion and click alone: {taken:?}");
+    assert!(matches!(taken[0], Action::Motion { .. }));
+
+    // A window and a launch: refused. The window list comes back to say what streams.
+    let starts = screen.starts.load(Ordering::SeqCst);
+    owner_link.write_all(&send(Kind::SelectSource, messages::encode(&StreamSource::Window { id: 1 }))).await.unwrap();
+    let list = list_where(&mut owner_link, &mut owner_in, |_| true).await;
+    assert!(list.locked == Some(true) && list.active == StreamSource::Desktop {});
+    let launch = LaunchApp { bundle_id: "org.gnome.TextEditor".into() };
+    owner_link.write_all(&send(Kind::LaunchApp, messages::encode(&launch))).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(screen.starts.load(Ordering::SeqCst), starts, "no window streams");
+    assert!(desktop.launched.lock().unwrap().is_empty(), "no app opens");
+
+    // Another user takes the screen: the placeholder streams and nobody types, the owner neither.
+    lock(&t, Reading::OffConsole).await;
+    let list = list_where(&mut owner_link, &mut owner_in, |l| l.off_console == Some(true)).await;
+    assert!(list.windows.is_empty() && list.locked == Some(true));
+    assert_eq!(screen.targets.lock().unwrap().last(), Some(&Target::Placeholder));
+    owner_link.write_all(&click(true)).await.unwrap();
+    owner_link.write_all(&click(false)).await.unwrap();
+
+    // A device that joins meanwhile gets the locked list and nothing of the desktop; neither does
+    // anyone else (its join takes every thumbnail again, but not while locked).
+    let late = Identity::generate();
+    let (mut late_link, mut late_in) = session(t.addr, &late, &t.host).await;
+    let seen = drain(&mut late_link, &mut late_in, Duration::from_millis(400)).await;
+    let first: WindowList =
+        messages::decode(&seen.iter().find(|m| m.kind == Kind::WindowList).unwrap().payload).unwrap();
+    assert_eq!((first.locked, first.off_console, first.windows.len()), (Some(true), Some(true), 0));
+    let seen_a = drain(&mut owner_link, &mut owner_in, Duration::from_millis(100)).await;
+    for m in seen.iter().chain(&seen_a) {
+        assert!(
+            !matches!(m.kind, Kind::Thumbnail | Kind::AppIcon | Kind::AppList | Kind::CursorShape | Kind::MacPointer),
+            "{:?} while locked",
+            m.kind
+        );
+    }
+    let typed = screen.input.take(1).await;
+    assert!(typed.is_empty(), "nothing typed off console: {typed:?}");
+
+    // Unlocked: the window streams again (as a restart: not brought forward), its thumbnail and
+    // the apps come back, and the late device gets the icons and the apps it never had.
+    lock(&t, Reading::Unlocked).await;
+    let list = list_where(&mut owner_link, &mut owner_in, |l| l.active == StreamSource::Window { id: 1 }).await;
+    assert_eq!((list.locked, list.windows.len()), (None, 1));
+    assert!(matches!(screen.targets.lock().unwrap().last(), Some(Target::Window { key: 77, .. })));
+    until(&mut owner_link, &mut owner_in, Kind::Thumbnail).await;
+    until(&mut late_link, &mut late_in, Kind::AppIcon).await;
+    until(&mut late_link, &mut late_in, Kind::AppList).await;
+    let raised = desktop.acted(1).await.iter().filter(|(_, action)| *action == WindowAction::Activate).count();
+    assert_eq!(raised, 1, "brought forward at the pick only");
+
+    // And everyone types again, once the window's picture (and its virtual devices) are there.
+    loop {
+        let m = until(&mut guest_link, &mut guest_in, Kind::Frame).await;
+        if m.is_keyframe {
+            break;
+        }
+    }
+    assert_eq!(screen.input.take(4).await.len(), 4, "the warm-up");
+    guest_link.write_all(&click(true)).await.unwrap();
+    let typed = screen.input.take(2).await;
+    assert!(matches!(typed[..], [Action::Motion { .. }, Action::Button { down: true, .. }]), "{typed:?}");
 }

@@ -7,6 +7,7 @@
 //! sill-linux devices            list paired devices
 //! sill-linux remove <name|key>  unpair a device
 //! sill-linux info               this host's name, Mac ID, key and files
+//! sill-linux remote [on|off|…]   Remote Access: reach this machine through Tailscale or a VPN
 //! sill-linux check-video         stream for a few seconds and report
 //! sill-linux extension install   install the GNOME Shell extension windows need
 //! sill-linux apps [--icons DIR]  the installed apps devices see, and their icons
@@ -55,6 +56,12 @@ enum Command {
     },
     /// Show this host's name, Mac ID, key and files.
     Info,
+    /// Remote Access: devices away from home reach this machine through Tailscale (or another
+    /// VPN), and with the internet switch through the router. Without an action, how it stands.
+    Remote {
+        #[command(subcommand)]
+        action: Option<RemoteAction>,
+    },
     /// Check that this desktop can be streamed: capture and encode for a few seconds.
     CheckVideo {
         /// Stream a virtual monitor of this size (`1180x820`) instead of the primary monitor.
@@ -70,6 +77,12 @@ enum Command {
         /// this file, to play or check with any HEVC decoder.
         #[arg(long, value_name = "FILE")]
         dump: Option<std::path::PathBuf>,
+        /// Standard sharpness (one pixel per logical pixel) instead of the screen's own.
+        #[arg(long)]
+        standard: bool,
+        /// The encoder's fastest preset ("Prioritize speed").
+        #[arg(long)]
+        speed: bool,
     },
     /// List the installed apps devices see in "All apps", and how many have icons.
     Apps {
@@ -82,6 +95,36 @@ enum Command {
         #[command(subcommand)]
         action: ExtensionAction,
     },
+}
+
+#[derive(Subcommand)]
+enum RemoteAction {
+    /// Turn Remote Access on: paired devices can connect from away, through the remote port.
+    On {
+        /// The remote port (default 7455). Devices save it, so change it only when another app
+        /// needs this one.
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Turn Remote Access off; devices connected from away are disconnected.
+    Off,
+    /// Also take connections from the internet (a router forwarding the remote port), or not.
+    Internet {
+        /// `on` or `off`.
+        switch: Switch,
+    },
+    /// A name that reaches this machine from the internet, maybe with a port (a dynamic DNS name);
+    /// "" clears it.
+    AddressName {
+        /// `home.example.net` or `home.example.net:17455`.
+        name: String,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Switch {
+    On,
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -158,7 +201,7 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             }
-            Command::CheckVideo { virtual_size, window, seconds, dump } => {
+            Command::CheckVideo { virtual_size, window, seconds, dump, standard, speed } => {
                 let target = match (virtual_size, window) {
                     (Some(s), _) => {
                         let (w, h) = s.split_once('x').context("--virtual-size is WIDTHxHEIGHT")?;
@@ -174,10 +217,18 @@ fn main() -> Result<()> {
                     }
                     (None, None) => sill_host::screen::Target::Monitor,
                 };
-                check_video(target, seconds, dump.as_deref()).await
+                let stream = sill_host::config::Stream {
+                    capture_scale: if standard { 1.0 } else { 2.0 },
+                    prioritize_speed: speed,
+                    max_fps: 120,
+                    ..sill_host::config::Stream::default()
+                };
+                let wanted = sill_host::quality::Wanted::from_settings(&stream, [Some(120)]);
+                check_video(target, wanted, seconds, dump.as_deref()).await
             }
             Command::Extension { action } => extension(action).await,
             Command::Apps { icons } => list_apps(icons.as_deref()).await,
+            Command::Remote { action } => remote(store, action).await,
             Command::Info => {
                 let host = Host::load(store.clone())?;
                 println!("Name     {}", host.name());
@@ -216,7 +267,11 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
             Arc::new(NoDesktop)
         }
     };
-    let coordinator = tokio::spawn(Coordinator::new(Arc::clone(&host), desktop, screen).run(events_rx));
+    let board = Arc::new(sill_host::clipboard::GnomeBoard);
+    // Whether the screen is locked, read before any door opens: until then it reads off console.
+    tokio::spawn(sill_host::console::run(Arc::clone(&host), events_tx.clone()));
+    let coordinator =
+        tokio::spawn(Coordinator::new(Arc::clone(&host), desktop, screen).with_clipboard(board).run(events_rx));
     tokio::spawn(ui::run(Arc::clone(&host), !args.no_notify));
 
     let home = TcpListener::bind(("::", args.port)).await.context("binding the home door")?;
@@ -227,16 +282,8 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
     );
     tokio::spawn(door::serve(Arc::clone(&host), home, Door::Home, events_tx.clone()));
 
-    if config.remote_access {
-        match TcpListener::bind(("::", config.remote_port)).await {
-            Ok(remote) => {
-                host.set_remote_port_listening(Some(config.remote_port));
-                tracing::info!("remote door on port {}", config.remote_port);
-                tokio::spawn(door::serve(Arc::clone(&host), remote, Door::Remote, events_tx.clone()));
-            }
-            Err(e) => tracing::warn!("remote door: port {} is not free: {e}", config.remote_port),
-        }
-    }
+    // The remote door runs while Remote Access is on or a pairing window opened here is up.
+    tokio::spawn(sill_host::remote::run(Arc::clone(&host), events_tx.clone(), sill_host::remote::Bind::default()));
 
     let advertisement = if args.no_advertise {
         None
@@ -289,6 +336,82 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
     Ok(())
 }
 
+/// `sill-linux remote [on|off|internet|address-name]`: through the running host, or in
+/// `config.toml` when none runs; then how Remote Access stands.
+async fn remote(store: Store, action: Option<RemoteAction>) -> Result<()> {
+    use sill_host::remote::Change;
+    if let Some(action) = action {
+        let change = match action {
+            RemoteAction::On { port } => Change::Access(true, port),
+            RemoteAction::Off => Change::Access(false, None),
+            RemoteAction::Internet { switch } => Change::Internet(matches!(switch, Switch::On)),
+            RemoteAction::AddressName { name } => Change::AddressName(name),
+        };
+        if !control::ask_remote_change(&change).await? {
+            let mut config = sill_host::config::Config::load(&store)?;
+            change.apply(&mut config).map_err(anyhow::Error::msg)?;
+            config.save(&store)?;
+            println!("Saved. No host is running; it applies when one starts.");
+        }
+    }
+    let (status, running) = match control::ask_remote_status().await? {
+        Some(status) => (status, true),
+        None => (offline_remote_status(&store).await?, false),
+    };
+    let (on, port, listening, internet, address_name, addresses) = status;
+    if !on {
+        println!("Remote Access is off. `sill-linux remote on` lets paired devices connect from away.");
+        return Ok(());
+    }
+    let state = match (running, listening) {
+        (false, _) => "the host is not running".to_owned(),
+        (true, 0) => "not listening: see the host's log".to_owned(),
+        (true, p) if p == port => "listening".to_owned(),
+        (true, p) => format!("listening on {p}"),
+    };
+    println!("Remote Access is on: port {port} ({state}), paired devices only.");
+    println!(
+        "Internet: {}{}",
+        if internet { "on" } else { "off" },
+        if address_name.is_empty() { String::new() } else { format!(", address name {address_name}") }
+    );
+    if addresses.is_empty() {
+        println!("No address a device away from home can dial: is Tailscale (or your VPN) connected?");
+    } else {
+        println!("Devices away from home dial, in order:");
+        for (host, port, kind, via) in addresses {
+            let host = if port == 0 { host } else { format!("{host}:{port}") };
+            println!("  {host:<40} {via} ({kind})");
+        }
+    }
+    Ok(())
+}
+
+/// What `sill-linux remote` shows when no host runs: the saved settings and the addresses a
+/// host would list.
+async fn offline_remote_status(store: &Store) -> Result<sill_host::control::RemoteStatus> {
+    use sill_host::reach;
+    let config = sill_host::config::Config::load(store)?;
+    let snapshot = reach::Snapshot::read();
+    let addresses = if config.remote_access {
+        let router = match snapshot.gateway {
+            Some(gateway) if config.internet_access() => reach::router_address(gateway).await.address(),
+            _ => None,
+        };
+        let input = reach::Input {
+            magic_dns: reach::magic_dns(&snapshot).await,
+            snapshot,
+            internet: config.internet_access(),
+            address_name: config.parsed_address_name(),
+            router,
+        };
+        reach::build(&input).into_iter().map(|a| (a.host, a.port.unwrap_or(0), a.kind, a.via)).collect()
+    } else {
+        Vec::new()
+    };
+    Ok((config.remote_access, config.remote_port, 0, config.internet, config.address_name, addresses))
+}
+
 /// `sill-linux extension install|status`.
 async fn extension(action: ExtensionAction) -> Result<()> {
     match action {
@@ -339,14 +462,27 @@ async fn list_apps(icons: Option<&std::path::Path>) -> Result<()> {
 }
 
 /// Streams a source for `seconds` and reports what came out.
-async fn check_video(target: sill_host::screen::Target, seconds: u64, dump: Option<&std::path::Path>) -> Result<()> {
+async fn check_video(
+    target: sill_host::screen::Target,
+    wanted: sill_host::quality::Wanted,
+    seconds: u64,
+    dump: Option<&std::path::Path>,
+) -> Result<()> {
     use sill_host::capture::CaptureEvent;
     use sill_host::screen::Request;
     let screen = GnomeScreen::new()?;
     let (tx, mut rx) = mpsc::channel(64);
     let started = std::time::Instant::now();
-    let running = screen.start(Request { target: target.clone(), bitrate: 15_000_000, fps: 60 }, tx).await?;
+    let running = screen.start(Request { target: target.clone(), wanted, pointer_apart: false }, tx).await?;
+    let ran = running.running();
     println!("Streaming {target:?} (started in {} ms; move a window to make frames).", started.elapsed().as_millis());
+    println!(
+        "At {} fps, {} Mbps, sharpness {}{}.",
+        ran.fps,
+        sill_host::quality::bitrate_at(ran.bitrate, ran.fps) / 1_000_000,
+        ran.capture_scale,
+        if ran.prioritize_speed { ", speed first" } else { "" }
+    );
     let (mut frames, mut keyframes, mut bytes, mut first) = (0u32, 0u32, 0usize, None);
     let mut asked_keyframe = None; // frame count at the request, then whether one came
     let mut answered = false;

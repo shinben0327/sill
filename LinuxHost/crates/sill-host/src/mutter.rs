@@ -5,6 +5,9 @@
 //! session may call them without a permission prompt; Mutter exports each session object to the
 //! connection that made it alone, so one [`zbus::Connection`] holds a whole session.
 //!
+//! A [`ClipboardSession`] is a remote-desktop session with no screen, for the clipboard alone: it
+//! lives while devices share the clipboard, whether or not anything streams.
+//!
 //! A [`Session`] links one remote-desktop session with one screen-cast session, so input can be
 //! aimed at a stream's own coordinates (`NotifyPointerMotionAbsolute(stream, x, y)`), as
 //! gnome-remote-desktop does.
@@ -15,7 +18,7 @@ use std::pin::Pin;
 
 use anyhow::{bail, Context as _, Result};
 use futures_util::StreamExt as _;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
 use crate::input::{Action, InputSink};
 use crate::keys::KeyAction;
@@ -40,8 +43,20 @@ trait RemoteDesktopSession {
     fn notify_pointer_axis_discrete(&self, axis: u32, steps: i32) -> zbus::Result<()>;
     fn notify_pointer_motion_absolute(&self, stream: &str, x: f64, y: f64) -> zbus::Result<()>;
     fn notify_pointer_motion_relative(&self, dx: f64, dy: f64) -> zbus::Result<()>;
+    fn enable_clipboard(&self, options: HashMap<&str, Value<'_>>) -> zbus::Result<()>;
+    fn set_selection(&self, options: HashMap<&str, Value<'_>>) -> zbus::Result<()>;
+    fn selection_read(&self, mime_type: &str) -> zbus::Result<OwnedFd>;
+    fn selection_write(&self, serial: u32) -> zbus::Result<OwnedFd>;
+    fn selection_write_done(&self, serial: u32, success: bool) -> zbus::Result<()>;
     #[zbus(signal)]
     fn closed(&self) -> zbus::Result<()>;
+    /// The clipboard has a new owner: `mime-types` (as) it offers, `session-is-owner` (b) when
+    /// it is this session.
+    #[zbus(signal)]
+    fn selection_owner_changed(&self, options: HashMap<String, OwnedValue>) -> zbus::Result<()>;
+    /// An app pastes what this session offered: answer with `SelectionWrite(serial)`.
+    #[zbus(signal)]
+    fn selection_transfer(&self, mime_type: String, serial: u32) -> zbus::Result<()>;
     #[zbus(property)]
     fn session_id(&self) -> zbus::Result<String>;
 }
@@ -197,13 +212,183 @@ trait DisplayConfig {
     )>;
 }
 
-/// The primary monitor's scale (2 at 200 %): stream pixels per logical pixel of a monitor stream.
-/// 1 when Mutter does not say.
-pub async fn primary_scale() -> f64 {
-    async fn read() -> zbus::Result<f64> {
-        let connection = zbus::Connection::session().await?;
-        let (_, _, logical, _) = DisplayConfigProxy::new(&connection).await?.get_current_state().await?;
-        Ok(logical.iter().find(|m| m.4).or(logical.first()).map_or(1.0, |m| m.2))
+/// The primary monitor as Mutter has it now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    /// Stream pixels per logical pixel (2 at 200 %).
+    pub scale: f64,
+    /// Its mode's refresh rate in Hz, when Mutter says.
+    pub refresh_hz: Option<f64>,
+    /// Its mode's size in pixels, when Mutter says.
+    pub pixels: Option<(u32, u32)>,
+    /// Where it is in the desktop's logical pixels (the pointer's and the windows' space), when
+    /// its size is known.
+    pub area: Option<crate::pointer::Area>,
+}
+
+/// A logical monitor's rectangle in the desktop's coordinates: at `(x, y)`, its mode's `pixels`
+/// turned by `transform` (1, 3, 5 and 7 are a quarter turn) and divided by `scale` when the
+/// layout is logical (`layout-mode` 1, GNOME's on Wayland), not when it is physical (2).
+pub fn logical_area(
+    x: i32,
+    y: i32,
+    pixels: (u32, u32),
+    scale: f64,
+    transform: u32,
+    physical: bool,
+) -> crate::pointer::Area {
+    let (w, h) = if transform % 2 == 1 { (pixels.1, pixels.0) } else { pixels };
+    let divide = if physical || !(scale.is_finite() && scale > 0.0) { 1.0 } else { scale };
+    crate::pointer::Area {
+        x: f64::from(x),
+        y: f64::from(y),
+        width: f64::from(w) / divide,
+        height: f64::from(h) / divide,
     }
-    read().await.ok().filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0)
+}
+
+/// The primary monitor (scale 1 and nothing else known when Mutter does not say).
+pub async fn primary_monitor() -> Monitor {
+    async fn read() -> zbus::Result<Monitor> {
+        let connection = zbus::Connection::session().await?;
+        let (_, monitors, logical, props) = DisplayConfigProxy::new(&connection).await?.get_current_state().await?;
+        let Some(primary) = logical.iter().find(|m| m.4).or(logical.first()) else {
+            return Ok(Monitor { scale: 1.0, refresh_hz: None, pixels: None, area: None });
+        };
+        let physical = props.get("layout-mode").and_then(|v| u32::try_from(v).ok()) == Some(2);
+        let connector = primary.5.first().map(|spec| spec.0.clone());
+        let mode = monitors.iter().find(|m| Some(&m.0 .0) == connector.as_ref()).and_then(|m| {
+            m.1.iter().find(|mode| mode.6.get("is-current").is_some_and(|v| bool::try_from(v).unwrap_or(false)))
+        });
+        let pixels = mode.and_then(|m| Some((u32::try_from(m.1).ok()?, u32::try_from(m.2).ok()?)));
+        Ok(Monitor {
+            scale: primary.2,
+            refresh_hz: mode.map(|m| m.3),
+            pixels,
+            area: pixels.map(|p| logical_area(primary.0, primary.1, p, primary.2, primary.3, physical)),
+        })
+    }
+    let mut monitor = read().await.unwrap_or(Monitor { scale: 1.0, refresh_hz: None, pixels: None, area: None });
+    if !(monitor.scale.is_finite() && monitor.scale > 0.0) {
+        monitor.scale = 1.0;
+    }
+    monitor
+}
+
+/// A remote-desktop session for the clipboard alone (`EnableClipboard`, `SetSelection`,
+/// `SelectionRead`, `SelectionWrite`), as gnome-remote-desktop uses it. Mutter ends it when it is
+/// stopped or its connection closes.
+pub struct ClipboardSession {
+    remote: RemoteDesktopSessionProxy<'static>,
+}
+
+impl std::fmt::Debug for ClipboardSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipboardSession").finish_non_exhaustive()
+    }
+}
+
+/// A change of the clipboard's owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerChange {
+    /// What the new owner offers.
+    pub mime_types: Vec<String>,
+    /// The owner is this session (what it set itself).
+    pub ours: bool,
+}
+
+/// What the clipboard session hears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardSignal {
+    /// Someone copied (or this session set the selection).
+    Owner(OwnerChange),
+    /// An app pastes what this session offers, as `mime_type`; answer `serial`.
+    Transfer {
+        /// The type wanted.
+        mime_type: String,
+        /// The transfer to answer.
+        serial: u32,
+    },
+}
+
+impl ClipboardSession {
+    /// Creates and starts the session, and enables its clipboard.
+    pub async fn start() -> Result<ClipboardSession> {
+        let connection = zbus::Connection::session().await?;
+        let rd = RemoteDesktopProxy::new(&connection)
+            .await
+            .context("GNOME's remote desktop interface is not there (is this a GNOME session?)")?;
+        let path = rd.create_session().await.context("creating a remote desktop session")?;
+        let remote = RemoteDesktopSessionProxy::builder(&connection).path(path)?.build().await?;
+        remote.start().await.context("starting the clipboard session")?;
+        remote.enable_clipboard(HashMap::new()).await.context("enabling the clipboard")?;
+        Ok(ClipboardSession { remote })
+    }
+
+    /// The clipboard's changes and paste requests, as they come; ends with the session.
+    pub async fn signals(&self) -> Result<impl futures_util::Stream<Item = ClipboardSignal> + Send + Unpin + use<>> {
+        let owners = self.remote.receive_selection_owner_changed().await?.filter_map(|signal| async move {
+            let options = signal.args().ok()?.options;
+            // Mutter sends `(as)`, an array in a tuple; a bare `as` is taken too.
+            let mime_types = options
+                .get("mime-types")
+                .and_then(|v| {
+                    let tuple = <(Vec<String>,)>::try_from(v.try_clone().ok()?).ok().map(|(t,)| t);
+                    tuple.or_else(|| Vec::<String>::try_from(v.try_clone().ok()?).ok())
+                })
+                .unwrap_or_default();
+            let ours = options.get("session-is-owner").is_some_and(|v| bool::try_from(v).unwrap_or(false));
+            Some(ClipboardSignal::Owner(OwnerChange { mime_types, ours }))
+        });
+        let transfers = self.remote.receive_selection_transfer().await?.filter_map(|signal| async move {
+            let args = signal.args().ok()?;
+            Some(ClipboardSignal::Transfer { mime_type: args.mime_type, serial: args.serial })
+        });
+        Ok(futures_util::stream::select(Box::pin(owners), Box::pin(transfers)))
+    }
+
+    /// Offers `mime_types` as this session's clipboard; apps that paste ask through
+    /// [`ClipboardSignal::Transfer`].
+    pub async fn offer(&self, mime_types: &[&str]) -> Result<()> {
+        let types: Vec<&str> = mime_types.to_vec();
+        self.remote.set_selection(HashMap::from([("mime-types", Value::from(types))])).await?;
+        Ok(())
+    }
+
+    /// The clipboard's contents as `mime_type`: a pipe the owner writes into.
+    pub async fn read(&self, mime_type: &str) -> Result<std::os::fd::OwnedFd> {
+        Ok(self.remote.selection_read(mime_type).await?.into())
+    }
+
+    /// The pipe to write transfer `serial`'s contents into; then [`ClipboardSession::written`].
+    pub async fn write(&self, serial: u32) -> Result<std::os::fd::OwnedFd> {
+        Ok(self.remote.selection_write(serial).await?.into())
+    }
+
+    /// Says transfer `serial` is done (`false`: nothing was written).
+    pub async fn written(&self, serial: u32, success: bool) -> Result<()> {
+        self.remote.selection_write_done(serial, success).await?;
+        Ok(())
+    }
+
+    /// Ends the session.
+    pub async fn stop(&self) {
+        let _ = self.remote.stop().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pointer::Area;
+
+    #[test]
+    fn a_monitor_s_area_in_the_desktop_s_coordinates() {
+        let at = |x, y, width, height| Area { x, y, width, height };
+        assert_eq!(logical_area(0, 0, (2560, 1600), 2.0, 0, false), at(0.0, 0.0, 1280.0, 800.0), "200 %, logical");
+        assert_eq!(logical_area(1280, 0, (1280, 800), 1.25, 0, false), at(1280.0, 0.0, 1024.0, 640.0));
+        assert_eq!(logical_area(0, 0, (2560, 1600), 2.0, 0, true), at(0.0, 0.0, 2560.0, 1600.0), "physical layout");
+        assert_eq!(logical_area(0, 0, (1920, 1080), 1.0, 1, false), at(0.0, 0.0, 1080.0, 1920.0), "a quarter turn");
+        assert_eq!(logical_area(0, 0, (1920, 1080), f64::NAN, 0, false), at(0.0, 0.0, 1920.0, 1080.0));
+    }
 }

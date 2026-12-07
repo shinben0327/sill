@@ -11,7 +11,8 @@
 // `RecordWindow` takes as `window-id`, so sill-linux can stream the window it lists.
 //
 // Like Mutter's own ScreenCast and RemoteDesktop interfaces, the service answers any process of
-// this user's session; it lists and arranges windows, it never reads their contents.
+// this user's session; it lists and arranges windows, reports the pointer (where it is and its
+// picture) and opens the shell's own views. It never reads the windows' contents.
 //
 // LinuxHost/gnome-extension/README.md describes the interface; LinuxHost/crates/sill-host/src/shell.rs
 // is its client.
@@ -23,13 +24,18 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const BUS_NAME = 'io.github.saffsanity.SillLinux.Shell';
 const OBJECT_PATH = '/io/github/saffsanity/SillLinux/Shell';
 // Rises with each change a client must know of; additions to the window dictionary do not raise it.
-const VERSION = 1;
+const VERSION = 2;
 // Changes in a burst (a window resizing, a title typing) become one signal after this many ms.
 const SETTLE_MS = 100;
+// While watched, PointerMoved comes at most this often (ms): about 120 a second.
+const POINTER_MS = 8;
+// And CursorChanged at most this often (ms): an animated pointer (busy) changes every frame.
+const CURSOR_MS = 50;
 
 const INTERFACE = `
 <node>
@@ -92,9 +98,41 @@ const INTERFACE = `
       <arg type="s" name="app_id" direction="in"/>
       <arg type="b" name="found" direction="out"/>
     </method>
+    <!-- Where the pointer is, in the desktop's logical pixels (the windows' x and y). -->
+    <method name="Pointer">
+      <arg type="d" name="x" direction="out"/>
+      <arg type="d" name="y" direction="out"/>
+    </method>
+    <!-- The pointer's picture as PNG at its own pixels, and its hotspot and size in logical
+         pixels; an empty PNG while it is hidden or has none. -->
+    <method name="CursorSprite">
+      <arg type="ay" name="png" direction="out"/>
+      <arg type="d" name="hot_x" direction="out"/>
+      <arg type="d" name="hot_y" direction="out"/>
+      <arg type="d" name="width" direction="out"/>
+      <arg type="d" name="height" direction="out"/>
+    </method>
+    <!-- While some caller watches (from true until it says false or leaves the bus), the
+         pointer's signals come: PointerMoved, CursorChanged. -->
+    <method name="WatchPointer">
+      <arg type="b" name="watch" direction="in"/>
+    </method>
+    <!-- One of the Sill app's trackpad gestures (swipeUp, swipeDown, swipeLeft, swipeRight,
+         pinch, spread) as the shell's own views and workspaces; what it did, in words. -->
+    <method name="Gesture">
+      <arg type="s" name="gesture" direction="in"/>
+      <arg type="s" name="did" direction="out"/>
+    </method>
     <!-- Something ListWindows answers changed: a window came or went, or its title, state,
          size or the focus changed. -->
     <signal name="WindowsChanged"/>
+    <!-- The pointer moved (at most every 8 ms), in logical pixels. -->
+    <signal name="PointerMoved">
+      <arg type="d" name="x"/>
+      <arg type="d" name="y"/>
+    </signal>
+    <!-- The pointer's picture changed (at most every 50 ms): CursorSprite has the new one. -->
+    <signal name="CursorChanged"/>
     <property name="Version" type="u" access="read"/>
   </interface>
 </node>`;
@@ -187,6 +225,53 @@ function scaledFrame(win, width, height) {
     return target;
 }
 
+/** Calls `fire` now, and then at most once per `ms` however often `poke` is called. */
+class Throttle {
+    constructor(ms, fire) {
+        this._ms = ms;
+        this._fire = fire;
+        this._id = 0;
+        this._owed = false;
+    }
+
+    poke() {
+        if (this._id) {
+            this._owed = true;
+            return;
+        }
+        this._fire();
+        this._id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._ms, () => {
+            if (this._owed) {
+                this._owed = false;
+                this._fire();
+                return GLib.SOURCE_CONTINUE;
+            }
+            this._id = 0;
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    destroy() {
+        if (this._id)
+            GLib.source_remove(this._id);
+        this._id = 0;
+    }
+}
+
+/** The shell view a person sees: 'none', 'overview' (the windows) or 'apps' (the app grid). */
+function shellView() {
+    if (!Main.overview.visibleTarget)
+        return 'none';
+    return Main.overview.dash.showAppsButton.checked ? 'apps' : 'overview';
+}
+
+/** The workspace beside the active one, toward `direction`; null at the end. */
+function neighbor(direction) {
+    const active = global.workspace_manager.get_active_workspace();
+    const next = active.get_neighbor(direction);
+    return next === active ? null : next;
+}
+
 class WindowService {
     constructor() {
         this._exported = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
@@ -206,6 +291,17 @@ class WindowService {
         ];
         for (const win of global.display.list_all_windows())
             this._watch(win);
+        // The pointer's watchers (bus name → name watch) and, while there are any, the tracker's
+        // signals.
+        this._pointerWatchers = new Map();
+        this._trackerSignals = null;
+        this._pointerThrottle = new Throttle(POINTER_MS, () => {
+            const [x, y] = this.Pointer();
+            this._exported.emit_signal('PointerMoved', new GLib.Variant('(dd)', [x, y]));
+        });
+        this._cursorThrottle = new Throttle(CURSOR_MS, () => this._exported.emit_signal('CursorChanged', null));
+        // The windows Show Desktop minimized, which its second time brings back.
+        this._desktopShown = [];
     }
 
     destroy() {
@@ -216,6 +312,12 @@ class WindowService {
         for (const [win, ids] of this._windowSignals)
             ids.forEach(id => win.disconnect(id));
         this._windowSignals.clear();
+        for (const id of this._pointerWatchers.values())
+            Gio.bus_unwatch_name(id);
+        this._pointerWatchers.clear();
+        this._track();
+        this._pointerThrottle.destroy();
+        this._cursorThrottle.destroy();
         Gio.bus_unown_name(this._nameId);
         this._exported.unexport();
     }
@@ -329,6 +431,146 @@ class WindowService {
                 empty();
             }
         });
+    }
+
+    Pointer() {
+        const [point] = global.backend.get_cursor_tracker().get_pointer();
+        return [point.x, point.y];
+    }
+
+    CursorSpriteAsync(_params, invocation) {
+        const none = () => invocation.return_value(new GLib.Variant('(aydddd)', [[], 0, 0, 0, 0]));
+        const tracker = global.backend.get_cursor_tracker();
+        const sprite = tracker.get_pointer_visible() ? tracker.get_sprite() : null;
+        if (!sprite) {
+            none();
+            return;
+        }
+        // The sprite's pixels times its scale are logical pixels (a 48 px picture at scale 0.5
+        // on a 200 % monitor is a 24 px pointer).
+        const scale = tracker.get_scale();
+        const [hotX, hotY] = tracker.get_hot();
+        const width = sprite.get_width() * scale;
+        const height = sprite.get_height() * scale;
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        Shell.Screenshot.composite_to_stream(sprite, 0, 0, -1, -1, 1, null, 0, 0, 1, stream, (_o, result) => {
+            try {
+                Shell.Screenshot.composite_to_stream_finish(result);
+                stream.close(null);
+                const png = GLib.Variant.new_from_bytes(new GLib.VariantType('ay'), stream.steal_as_bytes(), true);
+                const d = v => new GLib.Variant('d', v);
+                invocation.return_value(GLib.Variant.new_tuple([png, d(hotX * scale), d(hotY * scale), d(width), d(height)]));
+            } catch (e) {
+                logError(e, 'Sill: the pointer\'s picture');
+                none();
+            }
+        });
+    }
+
+    WatchPointerAsync([watch], invocation) {
+        const sender = invocation.get_sender();
+        if (watch && sender && !this._pointerWatchers.has(sender)) {
+            const id = Gio.bus_watch_name_on_connection(Gio.DBus.session, sender, Gio.BusNameWatcherFlags.NONE,
+                null, () => this._unwatchPointer(sender));
+            this._pointerWatchers.set(sender, id);
+        } else if (!watch) {
+            this._unwatchPointer(sender);
+        }
+        this._track();
+        invocation.return_value(null);
+    }
+
+    _unwatchPointer(sender) {
+        const id = this._pointerWatchers.get(sender);
+        if (id === undefined)
+            return;
+        Gio.bus_unwatch_name(id);
+        this._pointerWatchers.delete(sender);
+        this._track();
+    }
+
+    /** Listens to the cursor tracker while someone watches the pointer, and only then. */
+    _track() {
+        const tracker = global.backend.get_cursor_tracker();
+        const wanted = this._pointerWatchers.size > 0;
+        if (wanted && !this._trackerSignals) {
+            this._trackerSignals = [
+                tracker.connect('position-invalidated', () => this._pointerThrottle.poke()),
+                tracker.connect('cursor-changed', () => this._cursorThrottle.poke()),
+                tracker.connect('visibility-changed', () => this._cursorThrottle.poke()),
+            ];
+        } else if (!wanted && this._trackerSignals) {
+            this._trackerSignals.forEach(id => tracker.disconnect(id));
+            this._trackerSignals = null;
+        }
+    }
+
+    Gesture(gesture) {
+        const view = shellView();
+        switch (gesture) {
+        case 'swipeUp':
+            // Mission Control on a Mac: the overview.
+            if (view === 'overview')
+                return 'nothing: the overview is open';
+            if (view === 'apps')
+                Main.overview.dash.showAppsButton.checked = false;
+            else
+                Main.overview.show();
+            return 'the overview';
+        case 'swipeDown':
+            // Closes what a swipe up or a pinch opened; GNOME has no App Exposé.
+            if (view === 'none')
+                return 'nothing: GNOME has no view of one app\'s windows';
+            Main.overview.hide();
+            return view === 'apps' ? 'closes the apps' : 'closes the overview';
+        case 'swipeLeft':
+        case 'swipeRight': {
+            // Natural direction: fingers moving left bring the workspace on the right.
+            const right = gesture === 'swipeLeft';
+            const next = neighbor(right ? Meta.MotionDirection.RIGHT : Meta.MotionDirection.LEFT);
+            if (!next)
+                return `nothing: no workspace on the ${right ? 'right' : 'left'}`;
+            Main.wm.actionMoveWorkspace(next);
+            return `the workspace on the ${right ? 'right' : 'left'}`;
+        }
+        case 'pinch':
+            // Apps on a Mac: the app grid; or brings back what a spread put away.
+            if (this._showingDesktop())
+                return this._bringBackWindows();
+            if (view === 'apps')
+                return 'nothing: the apps are open';
+            Main.overview.showApps();
+            return 'the apps';
+        case 'spread':
+            // Show Desktop on a Mac; closes the apps a pinch opened.
+            if (view !== 'none') {
+                Main.overview.hide();
+                return view === 'apps' ? 'closes the apps' : 'closes the overview';
+            }
+            return this._showingDesktop() ? this._bringBackWindows() : this._showDesktop();
+        default:
+            return 'nothing: not a gesture this host knows';
+        }
+    }
+
+    _showingDesktop() {
+        this._desktopShown = this._desktopShown.filter(win => win.get_compositor_private() && win.minimized);
+        return this._desktopShown.length > 0;
+    }
+
+    _showDesktop() {
+        const active = global.workspace_manager.get_active_workspace();
+        this._desktopShown = this._windows().filter(win => !win.minimized && win.located_on_workspace(active));
+        this._desktopShown.forEach(win => win.minimize());
+        return this._desktopShown.length > 0 ? 'the desktop' : 'nothing: no window to put away';
+    }
+
+    _bringBackWindows() {
+        const time = global.get_current_time();
+        // Back to front, so the front one ends up in front.
+        [...this._desktopShown].reverse().forEach(win => win.unminimize(time));
+        this._desktopShown = [];
+        return 'the windows back';
     }
 
     LaunchApp(appId) {

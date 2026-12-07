@@ -110,6 +110,157 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 - Tested with a fake desktop (fit, put back on a switch and on quit) and in the headless shell
   (the probe sized to 500×300, then back to 364×85 when nothing streams).
 
+### 2026-12-07 — M5: host settings
+- `quality.rs` (pure, the Mac's `streamRate`, `streamBitrate`, `CaptureScale.effective`,
+  `restartNeeded`): the frame rate is the settings' cap held to the fastest device's viewport
+  `fps` (60 for one that says none, never under 24), then to the monitor's refresh rate (from
+  Mutter's current mode) and to 60 in software; the bitrate knob is per 60 fps; Standard on a
+  HiDPI source scales it down (`videoscale`, stretched, never letterboxed, after the leaky
+  queue); software runs Standard.
+- The coordinator re-decides on a settings change, a new viewport and a device leaving: a new
+  bitrate is set live (NVENC takes it), anything else restarts the stream once. Input positions
+  land in the source's pixels (`Running::input_size`), not the scaled-down ones.
+- "Prioritize speed" picks each encoder's fastest preset (NVENC p1, VA-API target-usage 7, x265
+  ultrafast); off, a better one with the same zero-delay settings (p3, 4, superfast).
+- kind 16 now reports what runs (the held rate, the real bitrate) and an `audioNote`.
+- Tested: a fake screen sees the bitrate change live and Standard, then a 120 fps device, restart
+  it; in the headless shell set to 125 %, `check-video --standard` sends 1024×640 for 1280×800.
+
+### 2026-12-07 — M5: the clipboard
+- `clipboard.rs`: the Mac's `ClipboardPolicy` (subscribe/set/stop, four a second, stop never
+  refused, text only, 256 KiB) and a `Hub` that keeps the subscribers; the coordinator only sends
+  what it returns. `share_clipboard` in the settings (on by default, as on the Mac) decides the
+  window lists' `clipboard: 1`.
+- The desktop's side (`GnomeBoard`) is a Mutter remote-desktop session with no screen
+  (`mutter::ClipboardSession`), open from the first subscriber to the last: `EnableClipboard`;
+  `SelectionOwnerChanged` says a copy (read with `SelectionRead` into a pipe, at most 256 KiB + 1,
+  two seconds at most); a device's text is offered with `SetSelection` and handed over on
+  `SelectionTransfer` (`SelectionWrite` + `SelectionWriteDone`). Only what is copied while a
+  device shares it is sent, as on the Mac.
+- Mutter sends `mime-types` as `(as)`, an array inside a tuple, not `as`: decoding it as `as`
+  found nothing, and no copy was read. `session-is-owner` marks the session's own text, so it is
+  never echoed back.
+- Something in the shell reads a new selection at once (a transfer arrives with no app pasting).
+- Tested: the hub with a fake board; two devices through the coordinator; and in the headless
+  shell two clipboard sessions, one standing in for an app, pass text both ways.
+- Known: a device's text and a ⌘V right after it travel on two D-Bus connections, so the paste
+  could in principle reach Mutter before the new selection; not seen yet.
+
+### 2026-12-07 — M5: sound, the wire
+- `sill-protocol::audio`: kind 43's format (type 1, JSON, the cookie as standard base64) and
+  packets (type 2, binary), the codec choice, with Audio.swift's checks ported (the plan's example
+  byte for byte, the refusals, 2,000 damaged payloads that never panic and write back the same).
+- The encoder is the open question. Devices play AAC-ELD alone, and on Linux only Fraunhofer's
+  libfdk-aac makes it: GStreamer's `fdkaacenc` (Ubuntu's multiverse `gstreamer1.0-fdkaac`) or the
+  `fdk-aac` crate, which builds the library from its source and has `Mpeg4EnhancedLowDelay`. FFmpeg's
+  own AAC encoder and `voaacenc` make AAC-LC only. libfdk-aac's license is free but not
+  GPL-compatible, and Debian files it as non-free (patents): for a project meant to be published
+  that is the user's call, asked 2026-12-07.
+
+### 2026-12-07 — M5: the pointer, gestures, key repeat
+- The pointer as the Mac does it (`pointer.rs`): with the extension, the ScreenCast stream leaves
+  it out (`cursor-mode` hidden) and devices draw it. Its shape goes as kind 14 whenever it
+  changes (and to a device that joins a stream); where it is goes as kind 26 to every device but
+  the one moving it, only when what that device would get changed. `Control` ports
+  PointerControl (who moves it: any input hands it to its device, a move of half a pixel or more
+  after the 0.25 s settle of a pointer input is the desktop's, a read after a gap starts afresh),
+  with its checks and a 2,000-run invariant fuzz; `Feed` keeps each device's `seen` and last
+  report; the coordinator samples every 30 ms and at the stream's frame rate while the pointer
+  moves over a source some device is sent. The area is the monitor's place from DisplayConfig
+  (logical layout: pixels / scale, turned for a quarter-turn transform), or the streamed window's
+  frame as the catalog has it now, with `on_screen` (not minimized, active workspace). Without the
+  extension, and for a virtual monitor, the pointer is drawn into the frames as before.
+- Extension version 2: `Pointer`, `CursorSprite` (PNG through `Shell.Screenshot.composite_to_stream`,
+  hotspot and size in logical pixels from `Meta.CursorTracker.get_scale`), `WatchPointer` (per
+  caller, dropped when it leaves the bus; the tracker's signals are connected only while someone
+  watches) with `PointerMoved` (≤ every 8 ms) and `CursorChanged` (≤ every 50 ms), and `Gesture`.
+  `EXTENSION_VERSION` is 2, so a host needs the extension reinstalled and a new login.
+- Gestures (`gesture.rs`, the extension's `Gesture`): swipe up the overview, down closes it (GNOME
+  has no App Exposé), left and right the neighbouring workspace, pinch the app grid, spread closes
+  the grid or minimizes the workspace's windows (spread or pinch brings them back). The extension
+  reads what the shell shows, so GestureChords' memory of the view it opened is not needed. Four a
+  second per connection, as on the Mac; the window list says `gestures: 1` only for a desktop that
+  takes them.
+- Key repeat needed no new code: Wayland clients repeat a held key at the desktop's delay and rate
+  (the Mac's KeyRepeat does by hand what the compositor does here), and the input task lets a
+  silent device's keys go after 1 s. Now checked in the headless shell: B held a second with pings
+  repeats, C held by a device that goes quiet stops.
+- Tested: the fake desktop through two devices (shape, place, the driver sent nothing, `seen`
+  after a hand-over, a gesture); in the headless shell the extension's moves, picture (a 24×24
+  pointer, hotspot 11,12, 541 bytes of PNG) and every gesture, and the real window stream sending
+  a kind 26.
+
+### 2026-12-07 — M5: Remote Access
+- The remote door's life (`remote.rs`, RemoteServer + RemoteAccess): one task listens on the
+  remote port while Remote Access is on or a pairing window opened here is up (so a device can
+  pair over Tailscale before Remote Access is on), never on another port, retried every 30 s with
+  the Mac's log lines. A new port replaces the listener; admitted sessions carry on. Turning
+  Remote Access off sends every remote session goodbye `remoteOff` (home ones untouched) and
+  closes a window opened here; turning the internet switch off sends `internetOff` to those from
+  the internet. At the door a paired key while Remote Access is off gets through TLS to be told
+  `remoteOff`, and a ninth remote session `busy` (`door.rs`, `Host::remote_session`).
+- The addresses (`reach.rs`, AddressList): Tailscale's MagicDNS name, each tunnel's IPv4 (100.64/10
+  only on a tunnel) and stable IPv6, the default route's Wi-Fi or Ethernet IPv4; with the internet
+  switch the address name, the router's public IPv4 (NAT-PMP, RFC 6886 §3.2: no mapping) and one
+  stable global IPv6. IPv6 flags from `/proc/net/if_inet6` (temporary ones are never listed), the
+  primary interface from `/proc/net/route`, container and VM bridges never picked. `via` comes from
+  the interface (Linux has no service names): Tailscale, WireGuard (wg0), ZeroTier (zt…), VPN (tun0).
+  Kind 18 is built from them while the door is wanted and empty otherwise; netlink (if-addrs'
+  notifier, on a thread) wakes the task, which sends kind 18 to every device again when anything
+  but the time changed. Pairing links name the first five, as `ParsedAddress.text` writes them.
+- `sill-protocol::address`: the strict address parser, with the Swift checks' table case for case
+  (and glibc `inet_aton`'s forms, refused as numbers).
+- `sill-linux remote [on [--port N]|off|internet on|off|address-name NAME]`: over D-Bus to a running
+  host (`RemoteStatus`, `SetRemoteAccess`, `SetInternetAccess`, `SetAddressName`), or saved to
+  `config.toml`; then how it stands and the addresses in dial order.
+- Tested: the parser table, the address list on this laptop's own interfaces (Wi-Fi with a
+  temporary IPv6, Tailscale, a multipass bridge, docker), carrier NAT, the cap, the /proc parsers,
+  tailscaled's JSON, NAT-PMP answers; over loopback a device pairs at the remote door through a
+  window opened here, the door closes when the window is used, a home session gets kind 18 again
+  when Remote Access turns on, a remote session is told `remoteOff` when it turns off, and a paired
+  device that dials the door during a window is told `remoteOff`. A real host toggled over D-Bus
+  listened on its port, listed `workstation.tail1234.ts.net`, the Tailscale addresses and the Wi-Fi.
+- Not checked: a real device connecting through Tailscale (iPhone test), and a router that answers
+  NAT-PMP (this one does not).
+
+### 2026-12-07 — M5: the locked screen
+- `lock.rs` (pure, the Mac's `LockPolicy`): three readings (unlocked, screen locked, off
+  console); the witnesses (logind's graphical session for this user, `Active` and `LockedHint`;
+  GNOME's `org.gnome.ScreenSaver.GetActive`; the TEST ONLY file), any one saying locked winning
+  and one that cannot be read counting as locked; the `Reader` (a lock at once, an unlock after
+  2 s of every witness saying so, the first reading as it is); what each reading allows, what is
+  withheld, each request's decision at the stricter of its arrival's reading and now, the locked
+  list (no windows, clipboard or displays; `locked`, `offConsole`), the placeholder's size,
+  `reconciles`, and the `Gate` (an atomic reading, off console until read).
+- `console.rs` (the Mac's `SessionLock`): reads every witness afresh within 0.5 s at start, on
+  logind's `PropertiesChanged`, the shield's `ActiveChanged`, GNOME Shell coming or going, a
+  settle's end, every second while a device is connected (or the test file is named) and every
+  30 s otherwise; sets the gate and prints the Mac's lines (worded "this computer's").
+- The coordinator: at a lock the list loses its windows, a streamed window gives way to the
+  Desktop (the lock screen, its pointer in the picture; off console `Target::Placeholder`, a black
+  still from `videotestsrc` through the same encoder, 2 fps, no capture, no input) and is
+  remembered; held keys and buttons go up for devices that may not type; a pending launch is
+  forgotten; the clipboard hub closes its board. Requests are judged by `lock::decide_at`
+  (refusals logged once a minute each). At the unlock the withheld icons and apps go (all of
+  them to a device that joined while locked), the list, every thumbnail, then the remembered
+  window as a restart (no longer raised: restarts never raise now, which also fixes a resize or a
+  new frame rate bringing the window forward), else the Desktop with the pointer apart again.
+- Each session's writer drops what `lock::withheld` lists whatever was queued before the
+  coordinator heard; its reader stamps each message with the reading at arrival. Frames of a
+  picture the reading does not allow are dropped in `captured`. The pairing ask's `unlocked` is
+  the gate's (the TODO in `host.rs` is gone).
+- Tested: the policy's tables (every witness combination, the settle and the flap, requests at
+  each reading, the list's JSON both ways), the hub closing and reopening, and over loopback a
+  paired owner and an unpaired guest through a lock with a window streaming, another user taking
+  the screen, a device joining meanwhile, and the unlock (the window back, not raised; the late
+  device's icons and apps; everyone typing again). The placeholder through NVENC (455-byte
+  keyframe) and x265 (3,689 bytes), with a keyframe on request (`tests/placeholder.rs`, ignored:
+  it needs an encoder). A real host on scratch state read this laptop's locked screen
+  (`LockedHint` true, shield up) and followed the test file to off console and back.
+- Not checked: an unlock seen live (the screen was locked by its owner, and is never touched by
+  a test), GNOME's unlock prompt taking keys from Mutter's remote-desktop input, a fast user switch
+  through GDM, and the iPhone app's cover (iPhone test).
+
 ## Learned
 - The session writer sends control messages before frames (biased select), so a kind 16 or 2
   made in the same coordinator step as a keyframe reaches the device before the kind 0. Tests
@@ -142,6 +293,21 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 - Swift's synthesized Codable writes `StreamSource.window(7)` as `{"window":{"_0":7}}`.
 - `JSONEncoder()` leaves nil optionals out; the device ignores unknown keys.
 - `SafeText.label` drops U+200D (a format character), so joined emoji split; mirrored as is.
+- `Meta.CursorTracker.get_sprite()` is null in a headless shell until the pointer first crosses a
+  window (the desktop background never set one there); it is visible all along. The tracker's
+  texture pixels times `get_scale()` are logical pixels, as GNOME's screenshot UI uses it.
+- Tailscale's MagicDNS name is not always the host name: this machine is `Desk` but
+  `workstation.tail1234.ts.net` (renamed in the admin console), so the Mac's guess fails here.
+  tailscaled's local API (`/run/tailscale/tailscaled.sock`, `GET /localapi/v0/status`, world
+  readable for status) gives the real one.
+- `position-invalidated` fires on every pointer move in Mutter 50 (`track_position` is gone), so
+  the extension throttles it and connects it only while watched.
+- GNOME exposes the lock twice: logind's `LockedHint` on the user's graphical session (which
+  GNOME Shell sets) and `org.gnome.ScreenSaver.GetActive` (the shield; both read true on this
+  laptop while locked). A process started from a terminal is in no logind session of its own
+  (`XDG_SESSION_ID` unset, its scope under user@.service), so the session to read is
+  `/org/freedesktop/login1/user/self`'s `Display`, the fallback GNOME Shell uses too. So the
+  headless test shell is never locked: its `SetLockedHint` could land on the user's real session.
 
 ### 2026-12-06 — M0 done
 - `LinuxHost/` workspace: `sill-protocol` (framing, video, blobs, messages, identity, pairing,
@@ -151,3 +317,10 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   and `openssl pkey | sha256` of its key equals our SPKI fingerprint.
 - Clippy pedantic on, with `doc_markdown`, `missing_panics_doc`, `unreadable_literal` allowed
   (reasons in LinuxHost/Cargo.toml).
+
+### 2026-12-07 — Decision: sound's encoder
+
+The user chose the vendored `fdk-aac` crate behind an optional cargo feature (`sound`, off by
+default). The default build carries no non-free code; a build with `--features sound` encodes
+AAC-ELD for kind 43. Next: implement it after the Desktop's stops, or sooner if the iPhone test
+goes well.

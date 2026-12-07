@@ -9,7 +9,9 @@
 //!    device's key for that protocol ([`Host::trusts`]). All within [`HANDSHAKE_DEADLINE`].
 //! 3. **Pairing** (`sill-pair/1`): exactly one kind 19 within [`PAIRING_DEADLINE`], at most
 //!    4 KiB; one kind 20 back; close.
-//! 4. **Session** (`sill/1`): handed to [`crate::session::run`].
+//! 4. **Session** (`sill/1`): handed to [`crate::session::run`]. At the remote door, a paired
+//!    device is told `remoteOff` while Remote Access is off (the door then runs only for a
+//!    pairing window) and `busy` past [`MAX_REMOTE_SESSIONS`].
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,13 +20,13 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use sill_protocol::framing::{caps, Kind, Message, MessageReader};
-use sill_protocol::messages::{self, PairRequest};
+use sill_protocol::messages::{self, goodbye_reason, Goodbye, PairRequest};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Semaphore};
 use tokio_rustls::LazyConfigAcceptor;
 
-use crate::host::{Door, Host};
+use crate::host::{Door, Host, MAX_REMOTE_SESSIONS};
 use crate::origin::{self, Interfaces};
 use crate::session::{self, Event, SessionInfo};
 use crate::tls;
@@ -60,7 +62,26 @@ pub async fn serve(host: Arc<Host>, listener: TcpListener, door: Door, events: m
             match admit(&host, tcp, peer, door).await {
                 Ok(Admitted::Session(stream, info)) => {
                     drop(permit);
-                    session::run(stream, info, events).await;
+                    // The remote door's rules once the device is known: Remote Access on (the door
+                    // also runs for a pairing window), and room for one more session.
+                    let _counted = if door == Door::Remote {
+                        if !host.config().remote_access {
+                            tracing::info!("remote door: {peer} is paired, but Remote Access is off");
+                            goodbye(*stream, goodbye_reason::REMOTE_OFF).await;
+                            return;
+                        }
+                        let Some(counted) = host.remote_session() else {
+                            tracing::info!(
+                                "remote door: {peer} turned away, {MAX_REMOTE_SESSIONS} remote sessions run"
+                            );
+                            goodbye(*stream, goodbye_reason::BUSY).await;
+                            return;
+                        };
+                        Some(counted)
+                    } else {
+                        None
+                    };
+                    session::run(stream, info, events, host.gate()).await;
                 }
                 Ok(Admitted::Done) => {}
                 Err(e) => tracing::debug!("{door:?} door: {peer}: {e:#}"),
@@ -92,7 +113,7 @@ async fn admit(host: &Arc<Host>, tcp: TcpStream, peer: SocketAddr, door: Door) -
     let origin = origin::classify(peer.ip(), local.ip(), &interfaces);
     let admits = match door {
         Door::Home => origin::home_admits(origin),
-        Door::Remote => origin::remote_admits(origin, host.config().internet),
+        Door::Remote => origin::remote_admits(origin, host.config().internet_access()),
     };
     if !admits {
         bail!("refused {} before TLS", origin.words());
@@ -153,6 +174,18 @@ async fn admit(host: &Arc<Host>, tcp: TcpStream, peer: SocketAddr, door: Door) -
         paired: host.is_paired(&fingerprint),
     };
     Ok(Admitted::Session(Box::new(stream), info))
+}
+
+/// Says goodbye (kind 22) to a device that gets no session, and closes.
+async fn goodbye<S: AsyncWrite + Unpin>(mut stream: S, reason: &str) {
+    let goodbye = Goodbye { reason: reason.into(), message: None, minimum_version: None, reconnect: None };
+    let Ok(bytes) = Message::new(Kind::Goodbye, messages::encode(&goodbye)).to_bytes() else { return };
+    let send = async {
+        stream.write_all(&bytes).await?;
+        stream.flush().await?;
+        stream.shutdown().await
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(1), send).await;
 }
 
 /// Reads exactly one message.

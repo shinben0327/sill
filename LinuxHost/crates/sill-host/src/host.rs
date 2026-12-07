@@ -4,20 +4,24 @@
 //! decisions read it under short locks and never across an `.await`. This gathers what the Mac
 //! host spreads over `RemoteAccess`, `TrustBox` and `DoorPolicy`.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use anyhow::Result;
-use sill_protocol::identity::{base64url, Fingerprint, Identity, MacInfo, SignedMacInfo};
+use sill_protocol::identity::{base64url, Fingerprint, Identity, MacAddress, MacInfo, SignedMacInfo};
 use sill_protocol::messages::{pair_method, pair_reason, PairRequest, PairResult};
 use sill_protocol::pairing::{code, proof, random_bytes, PairLink};
 use sill_protocol::text;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 
 use crate::config::Config;
+use crate::lock::Gate;
 use crate::origin::Origin;
 use crate::pairing::{self, Ask, AskFacts, AskLimits, CloseReason, DeviceAsk, PairingWindow, Verdict};
+use crate::reach::{self, Router, Snapshot};
 use crate::store::{PairedDevice, Store};
 
 /// Which listener a connection came in on (`DoorPolicy.Door`).
@@ -25,8 +29,23 @@ use crate::store::{PairedDevice, Store};
 pub enum Door {
     /// Bonjour, an ephemeral port, the local network.
     Home,
-    /// The configured port, for VPN addresses.
+    /// The configured port, for devices away from home (VPN addresses, and the internet when
+    /// allowed).
     Remote,
+}
+
+/// Remote sessions at once (`DoorPolicy.maxRemoteSessions`); one more is told `busy`.
+pub const MAX_REMOTE_SESSIONS: usize = 8;
+
+/// What the remote door's task found out ([`crate::remote`]), for kind 18 and pairing links.
+#[derive(Debug, Clone, Default)]
+pub struct Reach {
+    /// The port the remote door listens on, while it does.
+    pub listening: Option<u16>,
+    /// Interface → its MagicDNS name.
+    pub magic_dns: HashMap<String, String>,
+    /// The router's answer, with the internet switch on.
+    pub router: Option<Router>,
 }
 
 /// Something the person at the host should see. The terminal UI and desktop notifications
@@ -75,8 +94,14 @@ pub struct Host {
     pairing: Mutex<PairingState>,
     events: broadcast::Sender<HostEvent>,
     started: Instant,
-    /// The remote door's port once it listens (`None` while it does not).
-    remote_port_listening: Mutex<Option<u16>>,
+    /// What the remote door's task found out.
+    reach: Mutex<Reach>,
+    /// Wakes the remote door's task: a setting it follows changed, or a pairing window opened.
+    remote_wake: Notify,
+    /// Remote sessions running now.
+    remote_sessions: AtomicUsize,
+    /// Whether this session's screen is locked ([`crate::lock`], set by [`crate::console`]).
+    gate: Arc<Gate>,
     /// Tests: judge asks from this machine as a device's (`SILL_TEST_ASK_AS_DEVICE` on the Mac).
     pub asks_from_this_host_allowed: bool,
 }
@@ -115,9 +140,18 @@ impl Host {
             pairing: Mutex::new(PairingState::default()),
             events,
             started: Instant::now(),
-            remote_port_listening: Mutex::new(None),
+            reach: Mutex::new(Reach::default()),
+            remote_wake: Notify::new(),
+            remote_sessions: AtomicUsize::new(0),
+            gate: Arc::default(),
             asks_from_this_host_allowed,
         }))
+    }
+
+    /// The lock's reading, shared with every task ([`crate::lock::Gate`]): off console until
+    /// [`crate::console`] has read the witnesses.
+    pub fn gate(&self) -> Arc<Gate> {
+        Arc::clone(&self.gate)
     }
 
     /// Who this host is.
@@ -135,12 +169,31 @@ impl Host {
         lock(&self.config).clone()
     }
 
-    /// Changes the settings and saves them.
+    /// Changes the settings and saves them. Turning Remote Access off closes a pairing window
+    /// the person at the host opened (one for the remote door); a change to Remote Access, its
+    /// port, the internet switch or the address name wakes the remote door's task.
     pub fn update_config(&self, change: impl FnOnce(&mut Config)) -> Result<Config> {
-        let mut config = lock(&self.config);
-        change(&mut config);
-        config.save(&self.store)?;
-        Ok(config.clone())
+        let (before, after) = {
+            let mut config = lock(&self.config);
+            let before = config.clone();
+            change(&mut config);
+            config.save(&self.store)?;
+            (before, config.clone())
+        };
+        if before.remote_access && !after.remote_access {
+            let mut p = lock(&self.pairing);
+            if p.window.current().is_some_and(|w| w.for_remote) {
+                p.window.close(CloseReason::Cancelled);
+                drop(p);
+                self.emit(HostEvent::PairingClosed(CloseReason::Cancelled));
+            }
+        }
+        let remote =
+            |c: &Config| (c.remote_access, c.remote_port, c.internet, c.address_name.clone(), c.display_name());
+        if remote(&before) != remote(&after) {
+            self.remote_wake.notify_one();
+        }
+        Ok(after)
     }
 
     /// The name devices show.
@@ -162,9 +215,64 @@ impl Host {
         self.started.elapsed().as_secs_f64()
     }
 
-    /// Records the remote door's port once it listens.
-    pub fn set_remote_port_listening(&self, port: Option<u16>) {
-        *lock(&self.remote_port_listening) = port;
+    // MARK: The remote door
+
+    /// Whether the remote door should run (`RemoteAccess.updateDoor`): while Remote Access is on,
+    /// or a pairing window the person at the host opened is up.
+    pub fn remote_wanted(&self) -> bool {
+        let remote_access = lock(&self.config).remote_access;
+        remote_access || lock(&self.pairing).window.current().is_some_and(|w| w.for_remote)
+    }
+
+    /// Waits until something the remote door follows changes.
+    pub async fn remote_changed(&self) {
+        self.remote_wake.notified().await;
+    }
+
+    /// Wakes the remote door's task (the network changed).
+    pub fn wake_remote(&self) {
+        self.remote_wake.notify_one();
+    }
+
+    /// What the remote door's task found out.
+    pub fn reach(&self) -> Reach {
+        lock(&self.reach).clone()
+    }
+
+    /// Changes what the remote door's task found out.
+    pub fn update_reach(&self, change: impl FnOnce(&mut Reach)) {
+        change(&mut lock(&self.reach));
+    }
+
+    /// The port devices dial: the bound one while the door listens, else the configured one.
+    pub fn remote_port(&self) -> u16 {
+        lock(&self.reach).listening.unwrap_or_else(|| lock(&self.config).remote_port)
+    }
+
+    /// The addresses a device away from home dials, in dial order (`RemoteAccess.addresses`):
+    /// empty while the remote door is not wanted.
+    pub fn addresses(&self) -> Vec<MacAddress> {
+        if !self.remote_wanted() {
+            return Vec::new();
+        }
+        let config = self.config();
+        let reach = self.reach();
+        reach::build(&reach::Input {
+            snapshot: Snapshot::read(),
+            magic_dns: reach.magic_dns,
+            internet: config.internet_access(),
+            address_name: config.parsed_address_name(),
+            router: reach.router.and_then(Router::address),
+        })
+    }
+
+    /// A remote session begins, unless [`MAX_REMOTE_SESSIONS`] run already. The guard counts it
+    /// until dropped.
+    pub fn remote_session(self: &Arc<Self>) -> Option<RemoteSession> {
+        let taken = self
+            .remote_sessions
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_REMOTE_SESSIONS).then_some(n + 1));
+        taken.is_ok().then(|| RemoteSession(Arc::clone(self)))
     }
 
     // MARK: Trust
@@ -210,13 +318,14 @@ impl Host {
 
     /// The TLS handshake's decision (`DoorPolicy.trusts`): `sill/1` for a paired key, and at home
     /// for any key while pairing is not required; `sill-pair/1` always at home, and at the remote
-    /// door only while a window the person at the host opened is up.
+    /// door only while a window the person at the host opened is up. (A paired key at the remote
+    /// door while Remote Access is off gets through, to be told `remoteOff`.)
     pub fn trusts(&self, door: Door, alpn: &[u8], fingerprint: &Fingerprint) -> bool {
         if alpn == sill_protocol::ALPN_SESSION {
             let paired = self.is_paired(fingerprint);
             match door {
                 Door::Home => paired || !lock(&self.config).require_pairing,
-                Door::Remote => paired && lock(&self.config).remote_access,
+                Door::Remote => paired,
             }
         } else if alpn == sill_protocol::ALPN_PAIRING {
             match door {
@@ -230,20 +339,30 @@ impl Host {
 
     // MARK: Kind 18
 
-    /// The signed host info for kind 18, issued now.
-    pub fn signed_mac_info(&self, addresses: Vec<sill_protocol::identity::MacAddress>) -> SignedMacInfo {
+    /// The host info as it is now, `issued_at` zero: what a broadcast compares
+    /// (`RemoteAccess.currentInfo`).
+    pub fn mac_info(&self) -> MacInfo {
         let config = self.config();
-        let port = lock(&self.remote_port_listening).unwrap_or(config.remote_port);
-        let info = MacInfo {
+        MacInfo {
             v: 1,
             mac_id: self.identity.mac_id(),
             name: config.display_name(),
-            issued_at: sill_protocol::framing::now_seconds(),
+            issued_at: 0.0,
             remote_access: config.remote_access,
-            remote_port: port,
-            internet: config.internet,
-            addresses,
-        };
+            remote_port: self.remote_port(),
+            internet: config.internet_access(),
+            addresses: self.addresses(),
+        }
+    }
+
+    /// The signed host info for kind 18, issued now.
+    pub fn signed_mac_info(&self) -> SignedMacInfo {
+        self.sign_mac_info(self.mac_info())
+    }
+
+    /// Signs `info`, issued now.
+    pub fn sign_mac_info(&self, mut info: MacInfo) -> SignedMacInfo {
+        info.issued_at = sill_protocol::framing::now_seconds();
         SignedMacInfo::sign(&info, &self.identity)
     }
 
@@ -272,22 +391,22 @@ impl Host {
                 lock(&host.pairing).window.set_code_key(key, &derive_code);
             }
         });
+        self.remote_wake.notify_one(); // a window opened here runs the remote door
         self.offer();
         code
     }
 
     /// Shows the open window again (its code, QR content and time left).
     pub fn offer(&self) {
+        let Some((for_remote, secret)) = lock(&self.pairing).window.current().map(|w| (w.for_remote, w.secret)) else {
+            return;
+        };
+        // A window opened here pairs at the remote door too, so its link names the addresses; a
+        // device's ask pairs at the door it asked on, and its link names none.
+        let addresses = if for_remote { link_addresses(&self.addresses()) } else { Vec::new() };
+        let link = PairLink::new(*self.identity.fingerprint(), secret, &self.name(), self.remote_port(), addresses);
         let p = lock(&self.pairing);
         let Some(w) = p.window.current() else { return };
-        let config = lock(&self.config);
-        let port = lock(&self.remote_port_listening).unwrap_or(config.remote_port);
-        let addresses = if w.for_remote && config.remote_access {
-            crate::origin::Interfaces::read().vpn_addresses().iter().map(|a| address_text(a.ip)).collect()
-        } else {
-            Vec::new()
-        };
-        let link = PairLink::new(*self.identity.fingerprint(), w.secret, &config.display_name(), port, addresses);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let seconds_left = (w.expires_at - self.now()).max(0.0) as u64;
         self.emit(HostEvent::PairingOffer {
@@ -482,7 +601,7 @@ impl Host {
         let verdict = {
             let p = lock(&self.pairing);
             pairing::ask(AskFacts {
-                unlocked: true, // TODO(M5): the session's lock state (org.gnome.ScreenSaver)
+                unlocked: !self.gate.reading().locked(),
                 window_open: p.window.is_open(),
                 from_this_host: from_this_host && !self.asks_from_this_host_allowed,
                 quiet: p.limits.quiet(device, display, now),
@@ -521,10 +640,28 @@ impl Host {
     }
 }
 
-/// An address as a pair link carries it (`ParsedAddress.text`): IPv6 in brackets only with a port,
-/// so here bare.
-fn address_text(ip: IpAddr) -> String {
-    ip.to_string()
+/// A running remote session, counted until dropped ([`Host::remote_session`]).
+#[derive(Debug)]
+pub struct RemoteSession(Arc<Host>);
+
+impl Drop for RemoteSession {
+    fn drop(&mut self) {
+        self.0.remote_sessions.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The first addresses as a pair link carries them (`ParsedAddress.text`: an IPv6 address in
+/// brackets, the port when it is not the remote port).
+fn link_addresses(addresses: &[MacAddress]) -> Vec<String> {
+    addresses
+        .iter()
+        .filter_map(|a| {
+            let mut parsed = sill_protocol::address::parse(&a.host).ok()?;
+            parsed.port = a.port;
+            Some(parsed.text())
+        })
+        .take(PairLink::MAX_ADDRESSES)
+        .collect()
 }
 
 #[cfg(test)]
@@ -535,6 +672,28 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path()).unwrap();
         (temp, Host::load(store).unwrap())
+    }
+
+    #[tokio::test]
+    async fn remote_sessions_are_counted_to_eight_and_the_door_runs_for_a_window_opened_here() {
+        let (_temp, host) = host();
+        let held: Vec<RemoteSession> = std::iter::from_fn(|| host.remote_session()).collect();
+        assert_eq!(held.len(), MAX_REMOTE_SESSIONS);
+        drop(held);
+        assert!(host.remote_session().is_some(), "an ended session makes room");
+
+        assert!(!host.remote_wanted() && host.addresses().is_empty(), "off, no window: no door, no addresses");
+        host.open_pairing(None);
+        assert!(host.remote_wanted(), "a window opened here");
+        host.cancel_pairing();
+        host.update_config(|c| c.remote_access = true).unwrap();
+        assert!(host.remote_wanted());
+        let info = host.mac_info();
+        assert!(info.remote_access && !info.internet);
+        host.update_config(|c| c.internet = true).unwrap();
+        assert!(host.mac_info().internet, "the switch counts only with Remote Access on");
+        host.update_config(|c| c.remote_access = false).unwrap();
+        assert!(!host.mac_info().internet);
     }
 
     #[tokio::test]
@@ -626,6 +785,11 @@ mod tests {
             model: None,
             cable: None,
         };
+        // Until the witnesses are read the screen counts as locked: the ask is answered so.
+        let r = host.answer_pair_request(Door::Home, &ask, device.fingerprint(), ip, Origin::Lan, false);
+        assert_eq!(r.reason.as_deref(), Some("locked"));
+        assert!(!host.pairing_open());
+        host.gate().set(crate::lock::Reading::Unlocked);
         let r = host.answer_pair_request(Door::Home, &ask, device.fingerprint(), ip, Origin::Lan, false);
         assert_eq!(r.reason.as_deref(), Some("shown"));
         let r = host.answer_pair_request(Door::Remote, &ask, device.fingerprint(), ip, Origin::Vpn, false);
@@ -658,7 +822,7 @@ mod tests {
     #[test]
     fn mac_info_is_signed_by_the_host() {
         let (_t, host) = host();
-        let (info, fp) = host.signed_mac_info(vec![]).verified().unwrap();
+        let (info, fp) = host.signed_mac_info().verified().unwrap();
         assert_eq!(&fp, host.identity().fingerprint());
         assert_eq!(info.remote_port, 7455);
         assert!(!info.remote_access);

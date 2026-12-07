@@ -2,13 +2,16 @@
 //! (the Mac's ScreenCaptureKit + VideoToolbox pipeline).
 //!
 //! ```text
-//! pipewiresrc (Mutter's node) → [size caps] → queue (1, leaky) → HEVC encoder → h265parse
+//! pipewiresrc (Mutter's node) → [size caps] → [videocrop: a window's frame] → queue (1, leaky)
+//!     → [videoscale: Standard sharpness] → HEVC encoder → h265parse
 //!     → appsink (Annex B, one access unit per buffer) → AccessUnit → the coordinator
 //! ```
 //!
 //! - **Encoder**: `nvh265enc` (NVIDIA) when present, else `vah265enc` (Intel/AMD), else `x265enc`
 //!   in software. Tuned for latency as on the Mac: no B-frames, no lookahead, constant bitrate,
 //!   no periodic keyframes (one comes when a device needs one: [`Pipeline::request_keyframe`]).
+//!   "Prioritize speed" picks each encoder's fastest preset; otherwise a slightly better one that
+//!   still adds no delay.
 //! - **Frames only on change**: Mutter sends a frame when the screen changes; the encoder sees
 //!   nothing in between. A still screen costs nothing.
 //! - **Never queue**: a one-buffer leaky queue in front of the encoder drops a frame rather than
@@ -69,10 +72,10 @@ impl Encoder {
         self == Encoder::X265
     }
 
-    fn element(self, bitrate_kbps: u32, fps: u32) -> Result<gst::Element> {
+    fn element(self, bitrate_kbps: u32, fps: u32, speed: bool) -> Result<gst::Element> {
         let e = match self {
             Encoder::Nvenc => gst::ElementFactory::make("nvh265enc")
-                .property_from_str("preset", "p1")
+                .property_from_str("preset", if speed { "p1" } else { "p3" })
                 .property_from_str("tune", "ultra-low-latency")
                 .property_from_str("rc-mode", "cbr")
                 .property("zerolatency", true)
@@ -89,10 +92,10 @@ impl Encoder {
                 .property("b-frames", 0u32)
                 .property("key-int-max", 0u32)
                 .property("bitrate", bitrate_kbps)
-                .property("target-usage", 7u32)
+                .property("target-usage", if speed { 7u32 } else { 4 })
                 .build()?,
             Encoder::X265 => gst::ElementFactory::make("x265enc")
-                .property_from_str("speed-preset", "ultrafast")
+                .property_from_str("speed-preset", if speed { "ultrafast" } else { "superfast" })
                 .property_from_str("tune", "zerolatency")
                 .property("key-int-max", i32::MAX)
                 .property("bitrate", bitrate_kbps)
@@ -156,7 +159,18 @@ pub struct Settings {
     pub size: Option<(u32, u32)>,
     /// The part of the source to send (`None`: all of it).
     pub crop: Option<Crop>,
+    /// The size to scale it to (`None`: its own); Standard sharpness on a HiDPI source.
+    pub scale_to: Option<(u32, u32)>,
+    /// Prefer encoding speed over quality.
+    pub prioritize_speed: bool,
 }
+
+/// The placeholder's frames a second.
+const STILL_FPS: i32 = 2;
+/// The time between the placeholder's frames.
+pub const STILL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+/// The placeholder's bitrate: a black frame needs next to nothing.
+const STILL_BITRATE: u32 = 500_000;
 
 /// A running capture-and-encode pipeline.
 #[derive(Debug)]
@@ -195,6 +209,16 @@ fn source_chain(node_id: u32, encoder: Encoder, settings: Settings) -> Result<Ve
         chain.push(crop_element(crop)?);
     }
     chain.push(queue);
+    if let Some((w, h)) = settings.scale_to {
+        // After the leaky queue: a frame that would be dropped is not scaled first.
+        // Stretched, never letterboxed: the even sides may be a pixel off the source's shape, and
+        // a border would shift where input lands.
+        let scale = gst::ElementFactory::make("videoscale").property("n-threads", 2u32).property("add-borders", false);
+        chain.push(scale.build()?);
+        let size =
+            gst::Caps::builder("video/x-raw").field("width", i32::try_from(w)?).field("height", i32::try_from(h)?);
+        chain.push(gst::ElementFactory::make("capsfilter").property("caps", size.build()).build()?);
+    }
     if encoder != Encoder::Nvenc {
         // NVENC takes BGRx as it comes; the others want NV12 or I420.
         chain.push(gst::ElementFactory::make("videoconvert").build()?);
@@ -289,9 +313,41 @@ impl Pipeline {
         events: mpsc::Sender<CaptureEvent>,
     ) -> Result<Pipeline> {
         init()?;
+        let chain = source_chain(node_id, encoder, settings)?;
+        Pipeline::encode(chain, encoder, settings.bitrate, settings.fps, settings.prioritize_speed, events)
+    }
+
+    /// The placeholder that stands for a locked screen ([`crate::lock`]): a black still of
+    /// `width`×`height` pixels, a frame every [`STILL_INTERVAL`] (so a keyframe asked for comes
+    /// within one), encoded as any stream is. No capture runs.
+    pub fn still(width: u32, height: u32, encoder: Encoder, events: mpsc::Sender<CaptureEvent>) -> Result<Pipeline> {
+        init()?;
+        let src = gst::ElementFactory::make("videotestsrc")
+            .property_from_str("pattern", "black")
+            .property("is-live", true)
+            .build()?;
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("width", i32::try_from(width)?)
+            .field("height", i32::try_from(height)?)
+            .field("framerate", gst::Fraction::new(STILL_FPS, 1))
+            .build();
+        let filter = gst::ElementFactory::make("capsfilter").property("caps", caps).build()?;
+        let convert = gst::ElementFactory::make("videoconvert").build()?;
+        #[allow(clippy::cast_sign_loss)] // a positive constant
+        Pipeline::encode(vec![src, filter, convert], encoder, STILL_BITRATE, STILL_FPS as u32, true, events)
+    }
+
+    /// Adds the encoder, the parser and the sink after `chain`, and starts it all.
+    fn encode(
+        mut chain: Vec<gst::Element>,
+        encoder: Encoder,
+        bitrate: u32,
+        fps: u32,
+        speed: bool,
+        events: mpsc::Sender<CaptureEvent>,
+    ) -> Result<Pipeline> {
         let bin = gst::Pipeline::new();
-        let mut chain = source_chain(node_id, encoder, settings)?;
-        let encoder_element = encoder.element(settings.bitrate / 1000, settings.fps)?;
+        let encoder_element = encoder.element(bitrate / 1000, fps, speed)?;
         chain.push(encoder_element.clone());
         chain.push(gst::ElementFactory::make("h265parse").property("config-interval", -1i32).build()?);
         let sink = access_unit_sink(events.clone());

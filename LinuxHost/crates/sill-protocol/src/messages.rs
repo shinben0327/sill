@@ -694,6 +694,42 @@ pub struct TrackpadGesture {
 /// The gesture generation a host offers in its window list (`TrackpadGesture.generation`).
 pub const GESTURE_GENERATION: i64 = 1;
 
+/// Kind 26 (`MacPointer`, Pointer.swift): where the host's pointer is while this device is not
+/// the one moving it. Every field is optional: over the stream
+/// `{"inside":true,"seen":12,"x":0.4213,"y":0.1873}`, off it `{"inside":false,"seen":12}`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct MacPointer {
+    /// Across the streamed frame, 0…1 (kind 8's space), at most 4 decimal places
+    /// ([`MacPointer::rounded`]); `None` when `inside` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    /// Down the streamed frame, as `x`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Over the streamed source (inside its rectangle, and a window on screen).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inside: Option<bool>,
+    /// How many kind 8 messages the host had read on this connection when it sent this: a device
+    /// that has sent more since drops it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen: Option<i64>,
+}
+
+impl MacPointer {
+    /// A fraction as the wire carries it: 4 decimal places (0.3 px on a 3000 px frame).
+    pub fn rounded(v: f64) -> f64 {
+        (v * 10_000.0).round() / 10_000.0
+    }
+
+    /// Where a device draws the pointer: x and y when `inside` is true and both are finite.
+    pub fn position(&self) -> Option<(f64, f64)> {
+        match (self.inside, self.x, self.y) {
+            (Some(true), Some(x), Some(y)) if x.is_finite() && y.is_finite() => Some((x, y)),
+            _ => None,
+        }
+    }
+}
+
 /// Kind 32 (`Clipboard`, Clipboard.swift).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Clipboard {
@@ -835,5 +871,38 @@ mod tests {
         }
         .held()
         .is_none());
+    }
+
+    #[test]
+    fn mac_pointer_json_as_the_mac_writes_it() {
+        let over = MacPointer { x: Some(0.4213), y: Some(0.1873), inside: Some(true), seen: Some(12) };
+        let value: serde_json::Value = serde_json::from_slice(&encode(&over)).unwrap();
+        assert_eq!(value, serde_json::json!({"inside": true, "seen": 12, "x": 0.4213, "y": 0.1873}));
+        let off = MacPointer { inside: Some(false), seen: Some(12), ..MacPointer::default() };
+        assert_eq!(encode(&off), br#"{"inside":false,"seen":12}"#, "x and y left out");
+        assert_eq!(encode(&MacPointer::default()), b"{}");
+        assert_eq!(decode::<MacPointer>(&encode(&over)), Some(over));
+        assert_eq!(
+            decode::<MacPointer>(br#"{"inside":true,"x":0.5,"y":0.25,"seen":3,"who":"mac","extra":[1,{"a":2}]}"#),
+            Some(MacPointer { x: Some(0.5), y: Some(0.25), inside: Some(true), seen: Some(3) }),
+            "unknown keys are skipped"
+        );
+        assert_eq!(decode::<MacPointer>(br#"{"x":"0.5"}"#), None);
+        assert_eq!(decode::<MacPointer>(br#"{"seen":1.5}"#), None);
+        let example = MacPointer { x: Some(0.4213), y: Some(0.1873), inside: Some(true), seen: Some(1234) };
+        assert_eq!(encode(&example).len(), 49, "the plan's example is 49 bytes");
+    }
+
+    #[test]
+    fn mac_pointer_rounds_and_places() {
+        assert!((MacPointer::rounded(0.42134) - 0.4213).abs() < 1e-12);
+        assert!((MacPointer::rounded(0.42136) - 0.4214).abs() < 1e-12);
+        assert!((MacPointer::rounded(1.0 / 3.0) - 0.3333).abs() < 1e-12);
+        assert!((MacPointer::rounded(0.99996) - 1.0).abs() < 1e-12);
+        assert!(MacPointer::rounded(-0.00004).abs() < 1e-12);
+        let over = MacPointer { x: Some(0.4213), y: Some(0.1873), inside: Some(true), seen: None };
+        assert_eq!(over.position(), Some((0.4213, 0.1873)));
+        assert_eq!(MacPointer { inside: Some(false), ..over }.position(), None);
+        assert_eq!(MacPointer { inside: None, ..over }.position(), None, "inside missing counts as false");
     }
 }

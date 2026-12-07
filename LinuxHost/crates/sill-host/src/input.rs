@@ -328,6 +328,12 @@ impl InputHandle {
 
     /// A device left: what it holds goes up.
     pub fn left(&self, device: Device) {
+        self.let_go(device);
+    }
+
+    /// What `device` holds goes up, and a held key stops repeating: it left, or the lock no
+    /// longer lets it type ([`crate::lock::takes_input`]).
+    pub fn let_go(&self, device: Device) {
         self.send(Command::Left(device));
     }
 

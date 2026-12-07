@@ -15,6 +15,7 @@ use sill_protocol::messages::WindowInfo;
 use tokio::sync::mpsc;
 
 use crate::apps::Apps;
+use crate::pointer::PointerEvent;
 use crate::shell::{Shell, ShellWindow};
 
 /// One window, as a backend reports it.
@@ -45,6 +46,8 @@ pub struct DesktopWindow {
     pub fullscreen: bool,
     /// Its monitor's scale: pixels per logical pixel.
     pub scale: f64,
+    /// On screen: not minimized, and on the workspace shown.
+    pub on_screen: bool,
 }
 
 impl DesktopWindow {
@@ -70,6 +73,7 @@ impl From<&ShellWindow> for DesktopWindow {
             frame_offset: (w.frame.x - w.buffer.x, w.frame.y - w.buffer.y),
             fullscreen: w.fullscreen,
             scale: w.scale,
+            on_screen: !w.minimized && w.on_active_workspace,
         }
     }
 }
@@ -107,6 +111,23 @@ pub trait Desktop: Send + Sync {
     fn apps(&self) -> Work<Apps>;
     /// A window's thumbnail of `width`×`height` pixels as JPEG; `None` when it has none now.
     fn thumbnail(&self, key: u64, width: u32, height: u32) -> Work<Option<Vec<u8>>>;
+    /// Whether [`Desktop::pointer`] reports the pointer, so devices can draw it themselves.
+    fn reports_pointer(&self) -> bool {
+        false
+    }
+    /// Sends where the pointer is and its picture, now and each time either changes, until
+    /// `events` closes.
+    fn pointer(&self, _events: mpsc::Sender<PointerEvent>) -> Work<()> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Whether it takes trackpad gestures ([`Desktop::gesture`]).
+    fn takes_gestures(&self) -> bool {
+        false
+    }
+    /// A trackpad gesture (kind 28's name); what it did, in words for the log.
+    fn gesture(&self, _gesture: &str) -> Work<String> {
+        Box::pin(async { Ok("nothing: this desktop takes no gestures".to_owned()) })
+    }
 }
 
 /// A desktop with no windows and no apps.
@@ -199,6 +220,64 @@ impl Desktop for GnomeDesktop {
             let Some(png) = shell.thumbnail(key, width, height).await? else { return Ok(None) };
             Ok(tokio::task::spawn_blocking(move || crate::thumbnails::jpeg_from_png(&png)).await?)
         })
+    }
+
+    fn reports_pointer(&self) -> bool {
+        true
+    }
+
+    fn pointer(&self, events: mpsc::Sender<PointerEvent>) -> Work<()> {
+        let shell = self.shell.clone();
+        Box::pin(async move {
+            // Subscribed before watching, so nothing between the first read and the signals is lost.
+            let moves = shell.pointer_moves().await?;
+            let changes = shell.cursor_changes().await?;
+            shell.watch_pointer(true).await?;
+            let result = report_pointer(&shell, moves, changes, &events).await;
+            let _ = shell.watch_pointer(false).await;
+            result
+        })
+    }
+
+    fn takes_gestures(&self) -> bool {
+        true
+    }
+
+    fn gesture(&self, gesture: &str) -> Work<String> {
+        let shell = self.shell.clone();
+        let gesture = gesture.to_owned();
+        Box::pin(async move { shell.gesture(&gesture).await })
+    }
+}
+
+/// The pointer's first place and picture, then each move and new picture, until `events` closes.
+/// A move that finds the channel full is dropped (the next one says where it is); a picture waits.
+async fn report_pointer(
+    shell: &Shell,
+    moves: impl futures_util::Stream<Item = (f64, f64)>,
+    changes: impl futures_util::Stream<Item = ()>,
+    events: &mpsc::Sender<PointerEvent>,
+) -> Result<()> {
+    use futures_util::StreamExt as _;
+    let (x, y) = shell.pointer().await?;
+    events.send(PointerEvent::Moved(x, y)).await?;
+    if let Some(sprite) = shell.cursor_sprite().await? {
+        events.send(PointerEvent::Shape(sprite)).await?;
+    }
+    let (mut moves, mut changes) = (std::pin::pin!(moves), std::pin::pin!(changes));
+    loop {
+        tokio::select! {
+            () = events.closed() => return Ok(()),
+            Some((x, y)) = moves.next() => {
+                let _ = events.try_send(PointerEvent::Moved(x, y));
+            }
+            Some(()) = changes.next() => {
+                if let Some(sprite) = shell.cursor_sprite().await? {
+                    events.send(PointerEvent::Shape(sprite)).await?;
+                }
+            }
+            else => return Ok(()),
+        }
     }
 }
 

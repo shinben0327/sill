@@ -101,18 +101,6 @@ impl Interfaces {
         let ip = unmapped(ip);
         self.addresses.iter().find(|a| a.ip == ip).map(|a| a.interface.as_str())
     }
-
-    /// The addresses on tunnel interfaces that a device can dial (not link-local), in a stable
-    /// order: IPv4 first.
-    pub fn vpn_addresses(&self) -> Vec<&LocalAddress> {
-        let mut out: Vec<&LocalAddress> = self
-            .addresses
-            .iter()
-            .filter(|a| interface_kind(&a.interface) == InterfaceKind::Tunnel && !is_link_local(a.ip))
-            .collect();
-        out.sort_by_key(|a| (a.ip.is_ipv6(), a.ip));
-        out
-    }
 }
 
 /// `::ffff:a.b.c.d` as `a.b.c.d`.
@@ -234,9 +222,5 @@ mod tests {
         assert!(home_admits(Origin::Lan) && !home_admits(Origin::Vpn));
         assert!(remote_admits(Origin::Vpn, false) && !remote_admits(Origin::Internet, false));
         assert!(is_this_host(ip("192.168.1.20"), &i));
-        assert_eq!(
-            i.vpn_addresses().iter().map(|a| a.ip.to_string()).collect::<Vec<_>>(),
-            ["100.64.0.7", "fd7a:115c:a1e0::7"]
-        );
     }
 }

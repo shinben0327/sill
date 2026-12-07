@@ -12,6 +12,7 @@ use crate::store::Store;
 /// `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // a settings file: each switch is the person's own
 pub struct Config {
     /// The name devices show; empty means the machine's hostname.
     pub name: String,
@@ -21,8 +22,15 @@ pub struct Config {
     pub remote_access: bool,
     /// The remote door's port.
     pub remote_port: u16,
-    /// Let the remote door take connections from internet addresses too.
+    /// Let the remote door take connections from internet addresses too (only with Remote
+    /// Access on).
     pub internet: bool,
+    /// A name or address that reaches this machine from the internet, maybe with its own port
+    /// (`home.example.net`, `home.example.net:17455`): a dynamic DNS name for a router that
+    /// forwards the remote port. Listed first among the internet addresses.
+    pub address_name: String,
+    /// Share the clipboard with devices that ask (each device has its own switch too).
+    pub share_clipboard: bool,
     /// The stream settings.
     pub stream: Stream,
     /// How a device's keys land.
@@ -63,6 +71,8 @@ impl Default for Config {
             remote_access: false,
             remote_port: sill_protocol::DEFAULT_REMOTE_PORT,
             internet: false,
+            address_name: String::new(),
+            share_clipboard: true,
             stream: Stream::default(),
             input: Input::default(),
         }
@@ -132,6 +142,16 @@ impl Config {
     pub fn save(&self, store: &Store) -> Result<()> {
         let text = format!("# sill-linux settings (LinuxHost/README.md)\n{}", toml::to_string_pretty(self)?);
         store.write_secret("config.toml", text.as_bytes())
+    }
+
+    /// Whether the remote door takes internet connections: the switch, while Remote Access is on.
+    pub fn internet_access(&self) -> bool {
+        self.remote_access && self.internet
+    }
+
+    /// The address name, when it parses.
+    pub fn parsed_address_name(&self) -> Option<sill_protocol::address::ParsedAddress> {
+        sill_protocol::address::parse(&self.address_name).ok()
     }
 
     /// The name devices show: the configured one, else the hostname.

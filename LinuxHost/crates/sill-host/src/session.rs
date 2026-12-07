@@ -10,6 +10,11 @@
 //!   session waits for the next keyframe, which the coordinator then asks the encoder for (every
 //!   later delta references the dropped one, so sending them anyway shows as flicker). This is
 //!   the Mac's `StreamServer.broadcast` rule: latency beats quality.
+//! - The lock's [`Gate`] has the last word: while the screen reads locked the writer drops what
+//!   [`lock::withheld`] lists (thumbnails, icons, the app list, sound, the clipboard, the pointer
+//!   and its shape), whatever was queued before the coordinator heard of the lock; and the reader
+//!   stamps each message with the reading at its arrival, so nothing sent while locked acts
+//!   after the unlock.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,6 +28,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{mpsc, Notify};
 
 use crate::host::Door;
+use crate::lock::{self, Gate, Reading};
 use crate::origin::Origin;
 
 /// How often a live session ticks.
@@ -208,17 +214,32 @@ impl SessionHandle {
 pub enum Event {
     /// A session began.
     Joined(SessionHandle),
-    /// A message came (never a ping: the session answers those).
-    Received(SessionId, Message),
+    /// A message came (never a ping: the session answers those), with the lock's reading when it
+    /// arrived.
+    Received(SessionId, Message, Reading),
     /// A session ended.
     Left(SessionId),
     /// The host is quitting: the coordinator stops the stream, puts back the windows it sized,
     /// and returns.
     Shutdown,
+    /// The lock's reading changed ([`crate::console`]); the coordinator acts on the reading as it
+    /// is when it gets this.
+    LockChanged,
+    /// Kind 18 changed (Remote Access, its port, the addresses, the name): every device gets it
+    /// again ([`crate::remote`]).
+    MacInfoChanged,
+    /// The remote sessions end with goodbye `reason`: all of them, or with `internet_only` those
+    /// that came from the internet (Remote Access or the internet switch went off).
+    CutOff {
+        /// `remoteOff` or `internetOff`.
+        reason: &'static str,
+        /// Only sessions from the internet.
+        internet_only: bool,
+    },
 }
 
-/// Runs one session to its end.
-pub async fn run<S>(stream: S, info: SessionInfo, events: mpsc::Sender<Event>)
+/// Runs one session to its end; `gate` is the host's lock reading.
+pub async fn run<S>(stream: S, info: SessionInfo, events: mpsc::Sender<Event>, gate: Arc<Gate>)
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
@@ -231,8 +252,8 @@ where
         return;
     }
     let (read_half, write_half) = tokio::io::split(stream);
-    let writer = tokio::spawn(write_loop(write_half, out_rx, Arc::clone(&shared), began));
-    let reader = read_loop(read_half, id, &events, &out_tx, &shared, began);
+    let writer = tokio::spawn(write_loop(write_half, out_rx, Arc::clone(&shared), began, Arc::clone(&gate)));
+    let reader = read_loop(read_half, id, &events, &out_tx, &shared, began, &gate);
     tokio::select! {
         why = reader => tracing::debug!("session {id}: reader ended: {why}"),
         () = closed(&out_tx) => {}
@@ -254,6 +275,7 @@ async fn read_loop<R: AsyncRead>(
     out: &mpsc::Sender<Outbound>,
     shared: &Shared,
     began: Instant,
+    gate: &Gate,
 ) -> String {
     tokio::pin!(read_half);
     let mut reader = MessageReader::new(caps::MAX_CLIENT_PAYLOAD);
@@ -285,7 +307,7 @@ async fn read_loop<R: AsyncRead>(
                         #[allow(clippy::cast_possible_truncation)]
                         shared.last_input_ms.store(began.elapsed().as_millis() as u64, Ordering::Relaxed);
                     }
-                    if events.send(Event::Received(id, message)).await.is_err() {
+                    if events.send(Event::Received(id, message, gate.reading())).await.is_err() {
                         return "coordinator gone".into();
                     }
                 }
@@ -299,6 +321,7 @@ async fn write_loop<W: AsyncWrite>(
     mut out: mpsc::Receiver<Outbound>,
     shared: Arc<Shared>,
     began: Instant,
+    gate: Arc<Gate>,
 ) {
     tokio::pin!(write_half);
     let mut last_sent = Instant::now();
@@ -335,7 +358,12 @@ async fn write_loop<W: AsyncWrite>(
                 }
             }
         };
+        let reading = gate.reading();
         for message in batch {
+            if lock::withheld(message.kind, None, reading) {
+                tracing::debug!("lock: withheld a {:?} queued before the lock", message.kind);
+                continue;
+            }
             let Ok(bytes) = message.to_bytes() else {
                 continue;
             };

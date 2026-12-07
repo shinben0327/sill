@@ -3,8 +3,10 @@
 GNOME on Wayland does not let an ordinary process list other applications' windows or arrange
 them. GNOME Shell can. This extension is the small piece of the Sill Linux host that runs inside
 GNOME Shell: it exports a D-Bus service on the session bus that `sill-linux` uses to list
-windows, bring one forward, close, minimize or full-screen it, and launch apps. It reads no
-window contents (Mutter's ScreenCast does the streaming) and does nothing on its own.
+windows, bring one forward, close, minimize or full-screen it, launch apps, follow the pointer
+(where it is and its picture, so a device can draw it) and open the shell's views for a device's
+trackpad gestures. It reads no window contents (Mutter's ScreenCast does the streaming) and does
+nothing on its own.
 
 ## Install
 
@@ -37,8 +39,14 @@ as with Mutter's own ScreenCast and RemoteDesktop interfaces.
 | `MoveResize(t id, i x, i y, i w, i h) → b` | Place the frame (logical pixels), leaving full screen or maximized first, moved left and up as far as it must to stay on its monitor's work area. |
 | `Thumbnail(t id, u w, u h) → ay` | The frame (no shadows) scaled to w×h on the GPU, as PNG; empty for a minimized or missing window. |
 | `LaunchApp(s app_id) → b` | Open an app by its `.desktop` ID, or bring it forward. |
+| `Pointer() → (d x, d y)` | Where the pointer is, in logical pixels (the windows' `x` and `y`). |
+| `CursorSprite() → (ay png, d hot_x, d hot_y, d width, d height)` | The pointer's picture as PNG at its own pixels; hotspot and size in logical pixels. Empty PNG while it is hidden or has none. |
+| `WatchPointer(b watch)` | From `true` until `false` or the caller leaves the bus, the two pointer signals below come. |
+| `Gesture(s gesture) → s` | One of the Sill app's trackpad gestures as the shell's views and workspaces (below); what it did, in words. |
 | signal `WindowsChanged` | Something `ListWindows` answers changed (settled for 100 ms). |
-| property `Version u` | 1. It rises only with a change a client must know of. |
+| signal `PointerMoved(d x, d y)` | While watched: the pointer moved (at most every 8 ms). |
+| signal `CursorChanged` | While watched: its picture changed (at most every 50 ms); `CursorSprite` has it. |
+| property `Version u` | 2. It rises only with a change a client must know of (2: the pointer and gestures). |
 
 Each window method returns `false` when no such window is listed. A window is named by Mutter's
 window ID, the ID Mutter's `ScreenCast.Session.RecordWindow` takes as `window-id`.
@@ -67,7 +75,35 @@ coordinates, and encodes only that small picture (`Shell.Screenshot.composite_to
 queues drawing, so the framebuffer is flushed before the read-back; without the flush the
 picture comes back empty. The host turns the PNG into the JPEG devices take.
 
+## The pointer
+
+The host leaves the pointer out of the picture (ScreenCast `cursor-mode` hidden) and devices draw
+it themselves. `Meta.CursorTracker` has its position (`get_pointer`, fractions of a pixel) and its
+picture (`get_sprite`, a Cogl texture, with `get_hot` and `get_scale`: the texture's pixels times
+the scale are logical pixels, so a 48 px picture at scale 0.5 on a 200 % monitor is a 24 px
+pointer). The picture is encoded as `Thumbnail`'s is. The tracker's `position-invalidated` and
+`cursor-changed` are listened to only while some caller watches, and throttled, so nothing runs
+for the pointer while nobody streams.
+
+A shell that has never had a pointer over a window may have no picture yet (the headless test
+shell, before the pointer first crosses its window): `CursorSprite` is empty then.
+
+## Gestures
+
+| Gesture | Mac | Here |
+|---|---|---|
+| `swipeUp` | Mission Control | the overview |
+| `swipeDown` | App Exposé | closes the overview or the app grid; nothing on the desktop (GNOME has no App Exposé) |
+| `swipeLeft` / `swipeRight` | the Space on the right / left | the workspace on the right / left (`Main.wm.actionMoveWorkspace`) |
+| `pinch` | Apps | the app grid, or brings back what a spread put away |
+| `spread` | Show Desktop | closes the app grid or the overview, else minimizes the active workspace's windows (and the next spread or pinch brings them back) |
+
+Unlike the Mac host, which posts keyboard shortcuts and remembers the view its last gesture
+opened, the extension reads what the shell shows (`Main.overview.visibleTarget`, the app grid's
+button), so a view closed with the desktop's own keyboard is never mistaken for open.
+
 ## Testing
 
 `LinuxHost/scripts/headless-test.sh` installs this checkout's extension into a private headless
-GNOME Shell and runs the window tests against it (`the_gnome_windows_are_listed_streamed_and_commanded`).
+GNOME Shell and runs the window tests against it (`the_gnome_windows_are_listed_streamed_and_commanded`),
+and the pointer and gestures (`tests/gnome_pointer.rs`).

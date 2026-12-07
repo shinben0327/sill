@@ -1,7 +1,8 @@
 //! The windows of the desktop, through the Sill Linux GNOME Shell extension
 //! (`LinuxHost/gnome-extension/`): list, focus, close, minimize, full screen, maximize, move and
-//! resize, launch an app. On the Mac these are the Accessibility and CGWindowList calls of
-//! `WindowCatalog`, `AppWindows` and `WindowSizer`.
+//! resize, launch an app; and the pointer (where it is, its picture) and the shell's views for
+//! trackpad gestures. On the Mac these are the Accessibility and CGWindowList calls of
+//! `WindowCatalog`, `AppWindows` and `WindowSizer`, `NSCursor` and the gestures' shortcuts.
 //!
 //! GNOME on Wayland lets no ordinary process see or arrange other applications' windows; GNOME
 //! Shell can, so the extension exports a small D-Bus service and [`Shell`] is its client. A window
@@ -20,7 +21,7 @@ use zbus::zvariant::OwnedValue;
 pub const EXTENSION_UUID: &str = "sill-linux@saffsanity.github.io";
 
 /// The interface version this host speaks (the extension's `Version` property).
-pub const EXTENSION_VERSION: u32 = 1;
+pub const EXTENSION_VERSION: u32 = 2;
 
 /// The extension's files, as `install` writes them.
 pub const EXTENSION_FILES: [(&str, &str); 2] = [
@@ -43,8 +44,16 @@ trait Service {
     fn move_resize(&self, id: u64, x: i32, y: i32, width: i32, height: i32) -> zbus::Result<bool>;
     fn launch_app(&self, app_id: &str) -> zbus::Result<bool>;
     fn thumbnail(&self, id: u64, width: u32, height: u32) -> zbus::Result<Vec<u8>>;
+    fn pointer(&self) -> zbus::Result<(f64, f64)>;
+    fn cursor_sprite(&self) -> zbus::Result<(Vec<u8>, f64, f64, f64, f64)>;
+    fn watch_pointer(&self, watch: bool) -> zbus::Result<()>;
+    fn gesture(&self, gesture: &str) -> zbus::Result<String>;
     #[zbus(signal)]
     fn windows_changed(&self) -> zbus::Result<()>;
+    #[zbus(signal)]
+    fn pointer_moved(&self, x: f64, y: f64) -> zbus::Result<()>;
+    #[zbus(signal)]
+    fn cursor_changed(&self) -> zbus::Result<()>;
     #[zbus(property)]
     fn version(&self) -> zbus::Result<u32>;
 }
@@ -201,6 +210,42 @@ impl Shell {
     pub async fn thumbnail(&self, id: u64, width: u32, height: u32) -> Result<Option<Vec<u8>>> {
         let png = self.proxy.thumbnail(id, width, height).await?;
         Ok((!png.is_empty()).then_some(png))
+    }
+
+    /// Where the pointer is, in logical pixels.
+    pub async fn pointer(&self) -> Result<(f64, f64)> {
+        Ok(self.proxy.pointer().await?)
+    }
+
+    /// The pointer's picture; `None` while it is hidden.
+    pub async fn cursor_sprite(&self) -> Result<Option<crate::pointer::Sprite>> {
+        let (png, hot_x, hot_y, width, height) = self.proxy.cursor_sprite().await?;
+        Ok((!png.is_empty()).then_some(crate::pointer::Sprite { png, hotspot: (hot_x, hot_y), size: (width, height) }))
+    }
+
+    /// Starts or stops the pointer's signals for this connection ([`Shell::pointer_moves`],
+    /// [`Shell::cursor_changes`]); the extension stops them too when the connection closes.
+    pub async fn watch_pointer(&self, watch: bool) -> Result<()> {
+        Ok(self.proxy.watch_pointer(watch).await?)
+    }
+
+    /// Where the pointer moves, while watched.
+    pub async fn pointer_moves(&self) -> Result<impl futures_util::Stream<Item = (f64, f64)> + use<>> {
+        use futures_util::StreamExt as _;
+        let moves = self.proxy.receive_pointer_moved().await?;
+        Ok(moves.filter_map(|signal| std::future::ready(signal.args().ok().map(|a| (a.x, a.y)))))
+    }
+
+    /// A stream that yields each time the pointer's picture changes, while watched.
+    pub async fn cursor_changes(&self) -> Result<impl futures_util::Stream<Item = ()> + use<>> {
+        use futures_util::StreamExt as _;
+        Ok(self.proxy.receive_cursor_changed().await?.map(|_| ()))
+    }
+
+    /// A trackpad gesture (kind 28's name) as the shell's own views and workspaces; what it did,
+    /// in words for the log.
+    pub async fn gesture(&self, gesture: &str) -> Result<String> {
+        Ok(self.proxy.gesture(gesture).await?)
     }
 
     /// Opens an app by its `.desktop` ID, or brings it forward. `false`: not installed.

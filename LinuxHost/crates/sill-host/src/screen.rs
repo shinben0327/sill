@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use crate::capture::{self, CaptureEvent, Crop, Encoder, Pipeline};
 use crate::input::InputSink;
 use crate::mutter;
+use crate::quality::{self, Wanted};
 
 /// What to stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +29,9 @@ pub enum Target {
         /// Pixels.
         height: u32,
     },
+    /// The placeholder that stands for a locked screen ([`crate::lock`]): a black still with the
+    /// primary monitor's shape. Nothing is captured, and input goes nowhere.
+    Placeholder,
     /// One window.
     Window {
         /// Mutter's window ID.
@@ -74,18 +78,21 @@ pub fn window_pixels(width: i32, height: i32, scale: f64) -> (u32, u32) {
 pub struct Request {
     /// The source.
     pub target: Target,
-    /// Bits per second.
-    pub bitrate: u32,
-    /// Frame rate cap.
-    pub fps: u32,
+    /// The rate, bitrate, sharpness and speed wanted; the screen holds them to what it can do.
+    pub wanted: Wanted,
+    /// Leave the pointer out of the picture: devices draw it from kinds 14 and 26
+    /// ([`crate::pointer`]). Otherwise it is drawn into the frames.
+    pub pointer_apart: bool,
 }
 
 /// A stream that runs.
 pub trait Running: Send {
     /// Asks for a keyframe soon.
     fn request_keyframe(&self);
-    /// Changes the bitrate.
-    fn set_bitrate(&self, bitrate: u32);
+    /// Changes the bitrate; `knob` is per 60 fps, as the settings say ([`quality::bitrate_at`]).
+    fn set_bitrate(&self, knob: u32);
+    /// What it runs at: the request held to what the screen could do.
+    fn running(&self) -> Wanted;
     /// Whether the encoder is a software one.
     fn software_encoder(&self) -> bool;
     /// The encoded size in pixels, once known.
@@ -94,10 +101,19 @@ pub trait Running: Send {
     fn input(&self) -> Option<Arc<dyn InputSink>>;
     /// Stream pixels per logical pixel (the monitor's scale).
     fn scale(&self) -> f64;
+    /// The size, in the source's pixels, that input positions span: the encoded size, unless the
+    /// picture was scaled down (Standard sharpness), when it is the size before scaling.
+    fn input_size(&self) -> Option<(u32, u32)> {
+        self.size()
+    }
     /// Where the sent picture's top left is in the source's pixels, which input positions are in
     /// (a cropped window's frame is inside a larger picture).
     fn origin(&self) -> (u32, u32) {
         (0, 0)
+    }
+    /// For a monitor, where it is in the desktop's logical pixels (the pointer's space).
+    fn area(&self) -> Option<crate::pointer::Area> {
+        None
     }
 }
 
@@ -130,14 +146,25 @@ struct GnomeRunning {
     pipeline: Pipeline,
     scale: f64,
     origin: (u32, u32),
+    ran: Wanted,
+    /// The source's size before scaling, when it is scaled.
+    unscaled: Option<(u32, u32)>,
+    /// A monitor's place on the desktop.
+    area: Option<crate::pointer::Area>,
 }
 
 impl Running for GnomeRunning {
     fn request_keyframe(&self) {
         self.pipeline.request_keyframe();
     }
-    fn set_bitrate(&self, bitrate: u32) {
-        self.pipeline.set_bitrate(bitrate);
+    fn set_bitrate(&self, knob: u32) {
+        self.pipeline.set_bitrate(quality::bitrate_at(knob, self.ran.fps));
+    }
+    fn running(&self) -> Wanted {
+        self.ran
+    }
+    fn input_size(&self) -> Option<(u32, u32)> {
+        self.unscaled.or_else(|| self.pipeline.size())
     }
     fn software_encoder(&self) -> bool {
         self.pipeline.encoder().is_software()
@@ -154,6 +181,9 @@ impl Running for GnomeRunning {
     fn origin(&self) -> (u32, u32) {
         self.origin
     }
+    fn area(&self) -> Option<crate::pointer::Area> {
+        self.area
+    }
 }
 
 impl Drop for GnomeRunning {
@@ -169,18 +199,68 @@ impl Drop for GnomeRunning {
     }
 }
 
+/// The placeholder, running.
+struct StillRunning {
+    pipeline: Pipeline,
+    ran: Wanted,
+}
+
+impl Running for StillRunning {
+    fn request_keyframe(&self) {
+        self.pipeline.request_keyframe();
+    }
+    fn set_bitrate(&self, _knob: u32) {} // a black still needs no more
+    fn running(&self) -> Wanted {
+        self.ran
+    }
+    fn software_encoder(&self) -> bool {
+        self.pipeline.encoder().is_software()
+    }
+    fn size(&self) -> Option<(u32, u32)> {
+        self.pipeline.size()
+    }
+    fn input(&self) -> Option<Arc<dyn InputSink>> {
+        None
+    }
+    fn scale(&self) -> f64 {
+        1.0
+    }
+}
+
 impl Screen for GnomeScreen {
     fn start(&self, request: Request, events: mpsc::Sender<CaptureEvent>) -> Starting {
         let encoder = self.encoder;
         Box::pin(async move {
-            // A monitor's stream is in its pixels; a virtual monitor is at scale 1.
-            let (source, size, crop, scale) = match request.target {
-                Target::Monitor => (mutter::Source::Monitor(String::new()), None, None, mutter::primary_scale().await),
-                Target::Virtual { width, height } => (mutter::Source::Virtual, Some((width, height)), None, 1.0),
-                Target::Window { key, crop, scale } => (mutter::Source::Window(key), None, crop, scale),
+            // A monitor's stream is in its pixels; a virtual monitor is at scale 1. `pixels` is the
+            // picture before scaling, where it is known.
+            let monitor = mutter::primary_monitor().await;
+            let (source, size, crop, scale, pixels) = match request.target {
+                Target::Monitor => (mutter::Source::Monitor(String::new()), None, None, monitor.scale, monitor.pixels),
+                Target::Virtual { width, height } => (mutter::Source::Virtual, Some((width, height)), None, 1.0, None),
+                Target::Window { key, crop, scale } => {
+                    (mutter::Source::Window(key), None, crop, scale, crop.map(|c| (c.width, c.height)))
+                }
+                Target::Placeholder => {
+                    // The monitor's shape, from Mutter's display settings (no capture); 1280×800
+                    // when it does not say.
+                    let size = monitor.area.map(|a| (a.width, a.height));
+                    let (width, height) = crate::lock::placeholder_size(size);
+                    let pipeline = Pipeline::still(width, height, encoder, events)?;
+                    return Ok(Box::new(StillRunning { pipeline, ran: request.wanted }) as Box<dyn Running>);
+                }
             };
-            let session = Arc::new(mutter::Session::start(&source, mutter::CursorMode::Embedded).await?);
-            let settings = capture::Settings { bitrate: request.bitrate, fps: request.fps, size, crop };
+            let ran = quality::held(request.wanted, monitor.refresh_hz, encoder.is_software());
+            let scale_to = pixels.and_then(|p| quality::scaled(p, scale, ran.capture_scale));
+            let cursor = if request.pointer_apart { mutter::CursorMode::Hidden } else { mutter::CursorMode::Embedded };
+            let session = Arc::new(mutter::Session::start(&source, cursor).await?);
+            let settings = capture::Settings {
+                bitrate: quality::bitrate_at(ran.bitrate, ran.fps),
+                fps: ran.fps,
+                size,
+                crop,
+                scale_to,
+                prioritize_speed: ran.prioritize_speed,
+            };
             let pipeline = match Pipeline::start(session.node_id, encoder, settings, events) {
                 Ok(p) => p,
                 Err(e) => {
@@ -190,7 +270,9 @@ impl Screen for GnomeScreen {
             };
             // Where the kept picture starts, as `videocrop` will place it (even edges).
             let origin = crop.map_or((0, 0), |c| (c.left & !1, c.top & !1));
-            Ok(Box::new(GnomeRunning { session, pipeline, scale, origin }) as Box<dyn Running>)
+            let unscaled = scale_to.and(pixels);
+            let area = if matches!(request.target, Target::Monitor) { monitor.area } else { None };
+            Ok(Box::new(GnomeRunning { session, pipeline, scale, origin, ran, unscaled, area }) as Box<dyn Running>)
         })
     }
 }
