@@ -194,8 +194,10 @@ fn source_chain(node_id: u32, encoder: Encoder, settings: Settings) -> Result<Ve
         // (every second, in ms) so the encoder can answer a keyframe request.
         .property("keepalive-time", 1000i32)
         .build()?;
-    let mut caps = gst::Caps::builder("video/x-raw")
-        .field("max-framerate", gst::Fraction::new(i32::try_from(settings.fps).unwrap_or(60), 1));
+    // The rate wanted, or a lower one the source offers: Mutter streams a window at 60 at most
+    // (its `max-framerate` is fixed at 60/1), a monitor up to its refresh rate. A list, so the
+    // first that fits is taken; a range would settle on its lowest.
+    let mut caps = gst::Caps::builder("video/x-raw").field("max-framerate", gst::List::new(rates(settings.fps)));
     if let Some((w, h)) = settings.size {
         caps = caps.field("width", i32::try_from(w)?).field("height", i32::try_from(h)?);
     }
@@ -226,6 +228,14 @@ fn source_chain(node_id: u32, encoder: Encoder, settings: Settings) -> Result<Ve
         chain.push(gst::ElementFactory::make("videoconvert").build()?);
     }
     Ok(chain)
+}
+
+/// The capture rates to ask PipeWire for, best first: `fps`, then 60 and 30 below it.
+fn rates(fps: u32) -> Vec<gst::Fraction> {
+    let fps = i32::try_from(fps).unwrap_or(60).max(1);
+    let mut out = vec![fps];
+    out.extend([60, 30].into_iter().filter(|r| *r < fps));
+    out.into_iter().map(|r| gst::Fraction::new(r, 1)).collect()
 }
 
 /// A `videocrop` that keeps `crop`. Its edges depend on the source's size, which PipeWire settles
@@ -381,13 +391,23 @@ impl Pipeline {
         chain.push(sink.clone().upcast());
         bin.add_many(&chain)?;
         gst::Element::link_many(&chain)?;
-        let stopped = watch_bus(&bin, events)?;
         if let Err(e) = bin.set_state(gst::State::Playing) {
+            // Why, in the element's words: its error is on the bus (no watch reads it yet).
+            let why =
+                bin.bus().and_then(|bus| bus.pop_filtered(&[gst::MessageType::Error])).and_then(|m| match m.view() {
+                    gst::MessageView::Error(err) => Some(format!(
+                        "{}: {} ({})",
+                        err.src().map(|s| s.name().to_string()).unwrap_or_default(),
+                        err.error(),
+                        err.debug().unwrap_or_default()
+                    )),
+                    _ => None,
+                });
             // Back to Null before it is dropped, as GStreamer requires.
-            stopped.store(true, Ordering::Relaxed);
             let _ = bin.set_state(gst::State::Null);
-            return Err(e).context("starting the pipeline");
+            return Err(e).context(why.unwrap_or_default()).context("starting the pipeline");
         }
+        let stopped = watch_bus(&bin, events)?;
         Ok(Pipeline { bin, encoder_element, encoder, sink, stopped })
     }
 
@@ -436,5 +456,16 @@ mod crop_tests {
         assert_eq!(odd.edges(1280, 800), [14, 1280 - 14 - 364, 12, 800 - 12 - 86], "even, never past the region");
         let off_edge = Crop { left: 1200, top: 0, width: 200, height: 900 };
         assert_eq!(off_edge.edges(1280, 800), [1080, 0, 0, 0], "moved back inside");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_rate_wanted_first_then_what_a_window_offers() {
+        let rates = |fps| super::rates(fps).iter().map(super::gst::Fraction::numer).collect::<Vec<_>>();
+        assert_eq!(rates(120), [120, 60, 30], "a window streams at 60 at most");
+        assert_eq!(rates(60), [60, 30]);
+        assert_eq!(rates(24), [24]);
     }
 }

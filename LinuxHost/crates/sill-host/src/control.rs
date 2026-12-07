@@ -1,10 +1,10 @@
 //! The host's control interface on the session bus, so `sill-linux pair`, `sill-linux remote` and
 //! the status menu (the GNOME Shell extension's top-bar icon) drive a running host.
 //!
-//! Name `io.github.saffsanity.SillLinux`, object `/io/github/saffsanity/SillLinux`, interface
-//! `io.github.saffsanity.SillLinux1`. Only processes of the same user can reach the session bus.
+//! Name `io.github.shinben0327.SillLinux`, object `/io/github/shinben0327/SillLinux`, interface
+//! `io.github.shinben0327.SillLinux1`. Only processes of the same user can reach the session bus.
 //!
-//! The status menu reads [`Control::status`], a JSON object ([`Status`]), again at each
+//! The status menu reads `Status` (the D-Bus method), a JSON object ([`Status`]), again at each
 //! `Changed` signal, which follows [`Host::changes`] at most every [`CHANGED_SPACING`].
 
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use crate::session::Event;
 /// The `Changed` signal comes at most this often.
 pub const CHANGED_SPACING: Duration = Duration::from_millis(250);
 
-/// What the status menu shows, as [`Control::status`] sends it (JSON, camelCase).
+/// What the status menu shows, as `Status` (the D-Bus method) sends it (JSON, camelCase).
 #[derive(Debug, Serialize)]
 #[allow(clippy::struct_excessive_bools)] // one per switch the menu shows
 #[serde(rename_all = "camelCase")]
@@ -78,7 +78,7 @@ pub struct ConnectedStatus {
 pub struct PairedStatus {
     /// Its name.
     pub name: String,
-    /// Its key (base64url), for [`Control::remove_device`].
+    /// Its key (base64url), for the D-Bus method `RemoveDevice`.
     pub key: String,
 }
 
@@ -102,11 +102,11 @@ pub struct PairingStatus {
 pub type RemoteStatus = (bool, u16, u16, bool, String, Vec<(String, u16, String, String)>);
 
 /// The bus name.
-pub const BUS_NAME: &str = "io.github.saffsanity.SillLinux";
+pub const BUS_NAME: &str = "io.github.shinben0327.SillLinux";
 /// The object path.
-pub const OBJECT_PATH: &str = "/io/github/saffsanity/SillLinux";
+pub const OBJECT_PATH: &str = "/io/github/shinben0327/SillLinux";
 /// The interface.
-pub const INTERFACE: &str = "io.github.saffsanity.SillLinux1";
+pub const INTERFACE: &str = "io.github.shinben0327.SillLinux1";
 
 /// The served object.
 #[derive(Debug)]
@@ -115,7 +115,7 @@ pub struct Control {
     events: mpsc::Sender<Event>,
 }
 
-#[zbus::interface(name = "io.github.saffsanity.SillLinux1")]
+#[zbus::interface(name = "io.github.shinben0327.SillLinux1")]
 impl Control {
     /// Opens a pairing window (or shows the open one again); its code is shown by the host.
     fn open_pairing(&self) -> String {
@@ -297,9 +297,9 @@ pub async fn serve(host: Arc<Host>, events: mpsc::Sender<Event>) -> Result<zbus:
 }
 
 #[zbus::proxy(
-    interface = "io.github.saffsanity.SillLinux1",
-    default_service = "io.github.saffsanity.SillLinux",
-    default_path = "/io/github/saffsanity/SillLinux"
+    interface = "io.github.shinben0327.SillLinux1",
+    default_service = "io.github.shinben0327.SillLinux",
+    default_path = "/io/github/shinben0327/SillLinux"
 )]
 trait Remote {
     fn open_pairing(&self) -> zbus::Result<String>;

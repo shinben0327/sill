@@ -271,7 +271,23 @@ pub enum HubEvent {
         /// The text.
         text: String,
     },
+    /// The board's session ended by itself (Mutter stops remote-desktop sessions when GNOME
+    /// inhibits remote access, as at the lock screen).
+    Ended {
+        /// Which opening's board.
+        generation: u64,
+    },
+    /// Time to open the board again, after it ended or would not open.
+    Retry {
+        /// The generation it ended or failed at.
+        generation: u64,
+    },
 }
+
+/// How long after the board's session ended it opens again.
+const REOPEN_AFTER_END: Duration = Duration::from_secs(1);
+/// How long after the board would not open it is tried again.
+const REOPEN_AFTER_FAILURE: Duration = Duration::from_secs(10);
 
 enum State {
     Closed,
@@ -416,9 +432,30 @@ impl Hub {
                         self.state = State::Open(board);
                     }
                     Err(e) => {
-                        tracing::warn!("the clipboard cannot be shared: {e:#}");
+                        tracing::warn!(
+                            "the clipboard cannot be shared: {e:#}; trying again in {REOPEN_AFTER_FAILURE:?}"
+                        );
                         self.state = State::Closed;
+                        self.retry_later(REOPEN_AFTER_FAILURE);
                     }
+                }
+                Vec::new()
+            }
+            HubEvent::Ended { generation } => {
+                if generation == self.generation && matches!(self.state, State::Open(_)) {
+                    tracing::info!("the clipboard session ended; opening it again");
+                    self.state = State::Closed;
+                    self.retry_later(REOPEN_AFTER_END);
+                }
+                Vec::new()
+            }
+            HubEvent::Retry { generation } => {
+                if generation == self.generation
+                    && matches!(self.state, State::Closed)
+                    && !self.locked
+                    && !self.subscribers.is_empty()
+                {
+                    self.open();
                 }
                 Vec::new()
             }
@@ -472,6 +509,19 @@ impl Hub {
                     return;
                 }
             }
+            // The board's session is over: by itself, or because the hub dropped it (then this
+            // generation is old and the hub ignores it).
+            let _ = events.send(HubEvent::Ended { generation }).await;
+        });
+    }
+
+    /// Sends [`HubEvent::Retry`] for this generation after `after`.
+    fn retry_later(&self, after: Duration) {
+        let generation = self.generation;
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            let _ = events.send(HubEvent::Retry { generation }).await;
         });
     }
 }
@@ -647,5 +697,26 @@ mod tests {
         desktop.send("after".into()).await.unwrap();
         let out = hub.event(events.recv().await.unwrap());
         assert_eq!(out.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_by_itself_opens_again() {
+        let board = Arc::new(FakeBoard::default());
+        let (mut hub, mut events) = Hub::new(Arc::clone(&board) as Arc<dyn Board>, true);
+        hub.received(1, b"{}", Instant::now());
+        hub.event(events.recv().await.unwrap());
+        // Mutter ends it (GNOME inhibited remote access): its copies end.
+        board.copies.lock().unwrap().take();
+        let ended = events.recv().await.unwrap();
+        assert!(matches!(ended, HubEvent::Ended { .. }));
+        hub.event(ended);
+        let retry = tokio::time::timeout(Duration::from_secs(3), events.recv()).await.unwrap().unwrap();
+        assert!(matches!(retry, HubEvent::Retry { .. }));
+        hub.event(retry);
+        assert_eq!(*board.opened.lock().unwrap(), 2, "opened again for its subscriber");
+        hub.event(events.recv().await.unwrap());
+        let desktop = board.copies.lock().unwrap().clone().unwrap();
+        desktop.send("after".into()).await.unwrap();
+        assert_eq!(hub.event(events.recv().await.unwrap()).len(), 1, "copies flow again");
     }
 }

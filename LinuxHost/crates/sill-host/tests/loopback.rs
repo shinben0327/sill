@@ -884,7 +884,7 @@ async fn gnome_windows(probe: std::path::PathBuf) {
 
     let list = list_where(&mut tls, &mut reader, |l| l.windows.iter().any(|w| is_probe(&w))).await;
     let window = list.windows.iter().find(is_probe).unwrap().clone();
-    assert_eq!(window.bundle_id, "io.github.saffsanity.SillLinux.InputProbe");
+    assert_eq!(window.bundle_id, "io.github.shinben0327.SillLinux.InputProbe");
     assert_eq!((window.width, window.height), (1280, 800), "full screen on the 1280×800 monitor");
     let thumb = until(&mut tls, &mut reader, Kind::Thumbnail).await;
     let (id, jpeg) = sill_protocol::blobs::decode_thumbnail(&thumb.payload).unwrap();

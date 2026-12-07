@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
 //
 // The Sill Linux host's top-bar icon and menu: what Sill.app's menu bar item is on a Mac.
 //
@@ -19,9 +19,9 @@ import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-const HOST_NAME = 'io.github.saffsanity.SillLinux';
-const HOST_PATH = '/io/github/saffsanity/SillLinux';
-const HOST_IFACE = 'io.github.saffsanity.SillLinux1';
+const HOST_NAME = 'io.github.shinben0327.SillLinux';
+const HOST_PATH = '/io/github/shinben0327/SillLinux';
+const HOST_IFACE = 'io.github.shinben0327.SillLinux1';
 const UNIT = 'sill-linux.service';
 
 // The Mac's quality presets (HostSettings.swift `QualityPreset`), bits per second at 60 fps.

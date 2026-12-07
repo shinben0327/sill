@@ -51,6 +51,6 @@ def activate(app):
     GLib.timeout_add_seconds(int(sys.argv[1]) if len(sys.argv) > 1 else 30, app.quit)
 
 
-app = Gtk.Application(application_id="io.github.saffsanity.SillLinux.InputProbe")
+app = Gtk.Application(application_id="io.github.shinben0327.SillLinux.InputProbe")
 app.connect("activate", activate)
 app.run([])

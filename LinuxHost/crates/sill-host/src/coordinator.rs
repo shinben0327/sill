@@ -51,6 +51,8 @@ const SOUND_RETRY: Duration = Duration::from_secs(10);
 /// Unwritten sound messages a session may hold before new ones are dropped (the Mac's
 /// `audioCapHome` and `audioCapRemote`: 1 s, and 16 s for a slow remote link).
 const AUDIO_CAP_HOME: usize = 100;
+/// How long a device has to play some of the sound before the other cookie form is tried.
+const SOUND_HEARD_WITHIN: Duration = Duration::from_secs(8);
 const AUDIO_CAP_REMOTE: usize = 1500;
 
 /// How long after a launch (kind 7) the app's first new window is streamed to the device that
@@ -73,6 +75,8 @@ struct Client {
     gestures: Vec<Instant>,
     /// The sound epoch whose format it has (kind 43).
     audio_epoch: Option<u32>,
+    /// Its stats reports while the sound ran, for the log's line about what it hears.
+    sound_reports: u32,
     /// It has the installed apps and their icons (a device that joins while the screen is
     /// locked gets them at the unlock).
     catalog_sent: bool,
@@ -127,6 +131,12 @@ const ENDED_BY_LOCK: Duration = Duration::from_secs(5);
 /// A window's stream starts again at its new size once the size has been still this long, so a
 /// drag-resize makes one restart and not one per step.
 const RESIZE_SETTLE: Duration = Duration::from_millis(300);
+/// A second launch of the same app from the same device within this is the same launch.
+const LAUNCH_REPEAT: Duration = Duration::from_secs(3);
+/// How long a new window is left alone before it is streamed, raised, sized or photographed.
+/// GNOME Shell crashed (signal 11 in `meta_multi_texture_get_n_planes`, 2026-12-07) when a window
+/// an app had just opened was screencast and resized at once, before it had drawn a frame.
+const NEW_WINDOW_SETTLE: Duration = Duration::from_millis(1500);
 
 /// Waits until `when`, or forever without one.
 async fn sleep_until(when: Option<tokio::time::Instant>) {
@@ -174,6 +184,11 @@ pub struct Coordinator {
     /// The windows as devices see them, from the desktop's updates.
     catalog: Catalog,
     pending_launch: Option<PendingLaunch>,
+    /// When each window first appeared ([`NEW_WINDOW_SETTLE`]); the first list's are old.
+    appeared: HashMap<u32, Instant>,
+    windows_seen: bool,
+    /// A pick of a window too new to stream yet: the device, the source, when it is due.
+    pick_due: Option<(SessionId, StreamSource, tokio::time::Instant)>,
     /// The installed apps and their icons, from the desktop's last look.
     apps: Apps,
     /// When the last look started (`None`: never), and whether one is under way.
@@ -232,8 +247,19 @@ pub struct Coordinator {
     /// When the sound last failed to start or ended by itself: it is tried again after
     /// [`SOUND_RETRY`].
     sound_failed: Option<Instant>,
+    /// When the running sound started, the cookie its format carries, and whether a device has
+    /// played any of it this run (then the cookie is kept).
+    sound_started: Option<Instant>,
+    sound_cookie: crate::sound::Cookie,
+    sound_heard: Option<crate::sound::Cookie>,
     /// The Desktop's stops ([`crate::displays`]), from the last look at the monitors.
     stops: Vec<crate::displays::Stop>,
+    /// The monitors at the last look.
+    monitors: Vec<crate::mutter::Display>,
+    /// The virtual monitors there were when this host's Virtual Desktop started (`Some` while it
+    /// streams), and those it made ([`crate::displays::own_virtual`]), never stops.
+    virtual_before: Option<Vec<String>>,
+    own_virtual: Vec<String>,
     /// The stop a device stepped to (kind 47), by its key, while a device is connected.
     desktop_choice: Option<String>,
     /// While the screen is locked, the installed apps and icons the devices last got, when a
@@ -296,24 +322,52 @@ fn lock_request(message: &Message) -> Option<Request> {
     })
 }
 
+/// A device's stats (kind 12): kept, and while the sound runs, every 10th report (about 10 s)
+/// says in the log what the device does with it, the only sign a host has that it is heard.
+fn note_stats(id: SessionId, client: &mut Client, payload: &[u8], sound_running: bool) {
+    let Some(stats) = messages::decode::<ClientStats>(payload) else { return };
+    tracing::debug!("session {id}: {} fps, frame age {} ms, rtt {} ms", stats.fps, stats.frame_age_ms, stats.rtt_ms);
+    if sound_running && plays_sound(client) {
+        client.sound_reports += 1;
+        if client.sound_reports % 10 == 1 {
+            match stats.audio_behind_ms {
+                Some(ms) => tracing::info!(
+                    "session {id}: the sound plays {ms} ms behind the picture ({} packets late)",
+                    stats.audio_late.unwrap_or(0)
+                ),
+                None => {
+                    tracing::info!(
+                        "session {id}: the device has played none of the sound yet (muted, or nothing reached it)"
+                    );
+                }
+            }
+        }
+    }
+    client.stats = Some(stats);
+}
+
 /// Whether a device plays the sound this host makes (its hello lists AAC-ELD).
 fn plays_sound(client: &Client) -> bool {
     let offered = client.hello.as_ref().and_then(|h| h.audio.as_deref());
     sill_protocol::audio::choose_codec(offered, &[sill_protocol::audio::AAC_ELD]).is_some()
 }
 
-/// The Virtual Desktop's size in pixels: the device's panel at its text scale, else its panel in
-/// points; at least 640×400 (grown in proportion), even sides. 1280×800 before a device says.
+/// The Virtual Desktop's size in pixels, as the Mac sizes its own (VirtualDesktopSize.swift): the
+/// device's panel in points, each side rounded; grown by one factor until the shorter side is 800
+/// (most windows do not fit a shorter screen), shrunk until the longer is at most 4096; even
+/// sides. Mutter shows a virtual monitor at scale 1, so a point is a pixel here (the Mac's is
+/// two). 1920×1080 before a device says.
 fn virtual_size(viewport: Option<&Viewport>) -> (u32, u32) {
-    let Some(v) = viewport else { return (1280, 800) };
-    #[allow(clippy::cast_possible_truncation)] // the viewport's sides are held to sane ranges
-    let (w, h) = crate::fit::target(v).map_or((v.width, v.height), |(w, h)| (f64::from(w), f64::from(h)));
+    const FALLBACK: (u32, u32) = (1920, 1080);
+    let Some(v) = viewport else { return FALLBACK };
+    let (w, h) = (v.width.round(), v.height.round());
     if !(w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0) {
-        return (1280, 800);
+        return FALLBACK;
     }
-    let grow = (640.0 / w).max(400.0 / h).max(1.0);
+    let grow = (800.0 / w.min(h)).max(1.0);
+    let shrink = (4096.0 / (w.max(h) * grow)).min(1.0);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped
-    let side = |x: f64| ((x * grow).round().clamp(64.0, 8192.0) as u32) & !1;
+    let side = |x: f64| ((x * grow * shrink).round().clamp(800.0, 4096.0) as u32) & !1;
     (side(w), side(h))
 }
 
@@ -352,6 +406,9 @@ impl Coordinator {
             desktop,
             catalog: Catalog::default(),
             pending_launch: None,
+            appeared: HashMap::new(),
+            windows_seen: false,
+            pick_due: None,
             apps: Apps::default(),
             apps_looked: None,
             apps_looking: false,
@@ -388,7 +445,13 @@ impl Coordinator {
             sound_tx,
             sound_rx: Some(sound_rx),
             sound_failed: None,
+            sound_started: None,
+            sound_cookie: crate::sound::Cookie::default(),
+            sound_heard: None,
             stops: Vec::new(),
+            monitors: Vec::new(),
+            virtual_before: None,
+            own_virtual: Vec::new(),
             desktop_choice: None,
             apps_withheld: None,
             refused: HashMap::new(),
@@ -444,6 +507,13 @@ impl Coordinator {
                 Some((generation, event)) = capture.recv() => self.captured(generation, event),
                 Some(list) = windows.recv() => self.windows_changed(list),
                 () = sleep_until(self.resize_due) => self.restart_resized(),
+                () = sleep_until(self.pick_due.map(|p| p.2)) => {
+                    if let Some((id, source, _)) = self.pick_due.take() {
+                        if self.clients.contains_key(&id) {
+                            self.select(id, source);
+                        }
+                    }
+                }
                 () = sleep_until(self.pointer_watch.as_ref().map(|w| w.due)) => self.sample_pointer(),
                 Some(event) = clipboard.recv() => {
                     let out = self.clipboard.event(event);
@@ -556,6 +626,7 @@ impl Coordinator {
             last_keyframe_request: None,
             gestures: Vec::new(),
             audio_epoch: None,
+            sound_reports: 0,
             catalog_sent: false,
         };
         let ok = client.handle.send_json(Kind::WindowList, &self.window_list())
@@ -697,15 +768,8 @@ impl Coordinator {
                 }
             }
             Kind::ClientStats => {
-                if let Some(stats) = messages::decode::<ClientStats>(&message.payload) {
-                    tracing::debug!(
-                        "session {id}: {} fps, frame age {} ms, rtt {} ms",
-                        stats.fps,
-                        stats.frame_age_ms,
-                        stats.rtt_ms
-                    );
-                    client.stats = Some(stats);
-                }
+                note_stats(id, client, &message.payload, self.sound.is_some());
+                self.check_heard();
             }
             Kind::Input => {
                 let event = messages::decode::<InputEvent>(&message.payload);
@@ -1030,9 +1094,12 @@ impl Coordinator {
             StreamSource::Window { id } => Some(id),
             _ => None,
         };
+        let now = Instant::now();
+        let (appeared, settle) = (&self.appeared, NEW_WINDOW_SETTLE);
+        let settled = |id: &u32| appeared.get(id).is_none_or(|t| *t + settle <= now);
         let due: Vec<(u32, u64, (u32, u32))> = self
             .thumbnails
-            .due(self.catalog.iter(), active, Instant::now())
+            .due(self.catalog.iter().filter(|(id, _)| settled(id)), active, Instant::now())
             .into_iter()
             .filter_map(|id| self.catalog.get(id).map(|w| (id, w.key, thumbnails::fit(w.width, w.height))))
             .collect();
@@ -1076,6 +1143,15 @@ impl Coordinator {
         if !self.catalog.update(list) {
             return;
         }
+        let now = Instant::now();
+        let old = now.checked_sub(NEW_WINDOW_SETTLE).unwrap_or(now);
+        let first = !self.windows_seen;
+        let ids: Vec<u32> = self.catalog.iter().map(|(id, _)| id).collect();
+        self.appeared.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.appeared.entry(id).or_insert(if first { old } else { now });
+        }
+        self.windows_seen = true;
         // Sized windows: the size each took, or one someone gave it since.
         for (_, w) in self.catalog.iter() {
             if self.fits.holds(w.key) {
@@ -1141,6 +1217,16 @@ impl Coordinator {
 
     /// Kind 7: open an app; its first new window streams to this device.
     fn launch(&mut self, id: SessionId, app_id: String) {
+        // The same app again from the same device while its first launch is still opening (a
+        // second tap): once is enough; two launches at once opened two windows.
+        if self
+            .pending_launch
+            .as_ref()
+            .is_some_and(|p| p.app_id == app_id && p.asker == id && p.since.elapsed() < LAUNCH_REPEAT)
+        {
+            tracing::info!("session {id}: {app_id} is still opening; launched once");
+            return;
+        }
         let work = self.desktop.launch(&app_id);
         self.pending_launch = Some(PendingLaunch { app_id: app_id.clone(), asker: id, since: Instant::now() });
         tokio::spawn(async move {
@@ -1233,6 +1319,14 @@ impl Coordinator {
             self.broadcast_list();
             return;
         }
+        if let StreamSource::Window { id: window } = source {
+            if let Some(due) = self.unsettled(window) {
+                tracing::info!("session {id}: window {window} is new; it streams once it has settled");
+                self.pick_due = Some((id, source, tokio::time::Instant::from_std(due)));
+                return;
+            }
+        }
+        self.pick_due = None; // a later pick replaces one that waits
         let Some(target) = self.target(source) else {
             tracing::info!("session {id}: asked for {source:?}, which is not there");
             if let Some(client) = self.clients.get(&id) {
@@ -1243,6 +1337,12 @@ impl Coordinator {
         tracing::info!("session {id}: streams {source:?} ({target:?})");
         self.start(source, target, true);
         self.broadcast_list();
+    }
+
+    /// When window `id` will have settled, if it is too new to touch now ([`NEW_WINDOW_SETTLE`]).
+    fn unsettled(&self, id: u32) -> Option<Instant> {
+        let due = *self.appeared.get(&id)? + NEW_WINDOW_SETTLE;
+        (due > Instant::now()).then_some(due)
     }
 
     /// Streams `source` again, as a restart: nothing comes forward on the desktop.
@@ -1257,6 +1357,16 @@ impl Coordinator {
     /// Starts streaming `source` from `target`, in place of what streams; a window comes
     /// forward with `raise` (a pick, not a restart).
     fn start(&mut self, source: StreamSource, target: Target, raise: bool) {
+        // The Virtual Desktop's monitor is this host's own, never a stop: the virtual monitors
+        // there are before it starts are not.
+        if matches!(target, Target::Virtual { .. }) {
+            if self.virtual_before.is_none() {
+                let before = self.monitors.iter().filter(|d| crate::displays::is_virtual(d));
+                self.virtual_before = Some(before.map(|d| d.connector.clone()).collect());
+            }
+        } else {
+            self.virtual_before = None;
+        }
         // Windows this host sized go back, but the one that streams next.
         let keep = match target {
             Target::Window { key, .. } => Some(key),
@@ -1458,6 +1568,7 @@ impl Coordinator {
         let was_running = matches!(self.stream, Stream::Running(_));
         self.stream = Stream::Idle; // dropping a Running stops its pipeline and session
         self.pointer_watch = None; // and dropping the watch ends it
+        self.virtual_before = None;
         if was_running {
             self.input.target(None);
         }
@@ -1487,8 +1598,9 @@ impl Coordinator {
         match (self.sound_wanted(), self.sound.is_some()) {
             (true, false) if self.sound_failed.is_none_or(|t| t.elapsed() >= SOUND_RETRY) => {
                 self.sound_epoch = (self.sound_epoch + 1) & 0xFFFF;
-                match crate::sound::Sound::start(self.sound_epoch, self.sound_tx.clone()) {
+                match crate::sound::Sound::start(self.sound_epoch, self.sound_cookie, self.sound_tx.clone()) {
                     Ok(sound) => {
+                        self.sound_started = Some(Instant::now());
                         tracing::info!("sound: the desktop's, AAC-ELD 48 kHz stereo, epoch {}", self.sound_epoch);
                         self.sound = Some(sound);
                         self.sound_failed = None;
@@ -1504,6 +1616,27 @@ impl Coordinator {
                 self.sound = None;
             }
             _ => {}
+        }
+    }
+
+    /// A device's stats came: if a device has played some of the sound, its cookie is right; if
+    /// none has after [`SOUND_HEARD_WITHIN`] of sending, the sound starts again with the other
+    /// cookie form ([`crate::sound::Cookie`]), once a run. A device muted plays none either, and
+    /// then the change costs only a new epoch.
+    fn check_heard(&mut self) {
+        if self.sound.is_none() || self.sound_heard.is_some() {
+            return;
+        }
+        if self.clients.values().any(|c| c.stats.as_ref().is_some_and(|s| s.audio_behind_ms.is_some())) {
+            tracing::info!("sound: a device plays it (cookie: {:?})", self.sound_cookie);
+            self.sound_heard = Some(self.sound_cookie);
+            return;
+        }
+        let due = self.sound_started.is_some_and(|t| t.elapsed() >= SOUND_HEARD_WITHIN);
+        if due && self.sound_cookie == crate::sound::Cookie::Descriptor {
+            tracing::info!("sound: no device has played any of it; trying the bare AudioSpecificConfig as the cookie");
+            self.sound_cookie = crate::sound::Cookie::Bare;
+            self.sound = None; // follow_sound starts it again, a new epoch with the new cookie
         }
     }
 
@@ -1554,7 +1687,9 @@ impl Coordinator {
     }
 
     fn displays_found(&mut self, displays: &[crate::mutter::Display]) {
-        let stops = crate::displays::stops(displays, self.host.config().virtual_desktop);
+        self.own_virtual = crate::displays::own_virtual(displays, self.virtual_before.as_deref(), &self.own_virtual);
+        self.monitors = displays.to_vec();
+        let stops = crate::displays::stops(displays, self.host.config().virtual_desktop, &self.own_virtual);
         if stops != self.stops {
             tracing::info!(
                 "the Desktop's stops: {}",
@@ -1774,5 +1909,23 @@ mod tests {
         assert_eq!(u.as_bytes()[14], b'4');
         assert!(u.chars().all(|c| c == '-' || c.is_ascii_digit() || c.is_ascii_uppercase()));
         assert_ne!(u, super::uuid_string());
+    }
+
+    #[test]
+    fn the_virtual_desktop_is_the_device_s_panel_at_least_800_on_its_shorter_side() {
+        let panel = |width, height| sill_protocol::messages::Viewport {
+            width,
+            height,
+            scale: None,
+            local_cursor: None,
+            fps: None,
+            room: None,
+            screen: None,
+        };
+        assert_eq!(super::virtual_size(Some(&panel(1133.0, 744.0))), (1218, 800), "an iPad mini, as on the Mac");
+        assert_eq!(super::virtual_size(Some(&panel(377.0, 235.0))), (1282, 800), "an iPhone upright");
+        assert_eq!(super::virtual_size(Some(&panel(3000.0, 2000.0))), (3000, 2000), "kept");
+        assert_eq!(super::virtual_size(Some(&panel(8000.0, 1000.0))), (4096, 800), "too long: each side held");
+        assert_eq!(super::virtual_size(None), (1920, 1080));
     }
 }

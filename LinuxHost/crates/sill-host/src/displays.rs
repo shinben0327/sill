@@ -50,9 +50,30 @@ impl Stop {
     }
 }
 
-/// The stops, in the cycle's order.
-pub fn stops(displays: &[Display], virtual_desktop: bool) -> Vec<Stop> {
-    let mut sorted: Vec<&Display> = displays.iter().collect();
+/// A virtual monitor: Mutter names every one `Meta-0`, `Meta-1`…, this host's (the Virtual
+/// Desktop's while it streams) and another app's (a remote desktop's extra screen) alike.
+pub fn is_virtual(display: &Display) -> bool {
+    display.connector.starts_with("Meta-")
+}
+
+/// The virtual monitors this host made: those listed now that were not there before its Virtual
+/// Desktop started (`before`), and those it already knew as its own that are still listed (a look
+/// can come before or after Mutter removes one). Mutter says nothing of who made a virtual monitor,
+/// so this is how it is told, as the Mac tells its own display by the identity it gave it.
+pub fn own_virtual(displays: &[Display], before: Option<&[String]>, known: &[String]) -> Vec<String> {
+    displays
+        .iter()
+        .filter(|d| is_virtual(d))
+        .map(|d| d.connector.clone())
+        .filter(|c| known.contains(c) || before.is_some_and(|b| !b.contains(c)))
+        .collect()
+}
+
+/// The stops, in the cycle's order: the screens, never a virtual monitor this host made (`own`,
+/// [`own_virtual`]; another app's is a screen, as on the Mac), then the Virtual Desktop while its
+/// switch is on.
+pub fn stops(displays: &[Display], virtual_desktop: bool, own: &[String]) -> Vec<Stop> {
+    let mut sorted: Vec<&Display> = displays.iter().filter(|d| !own.contains(&d.connector)).collect();
     let place = |d: &Display| d.monitor.area.map_or((0.0, 0.0), |a| (a.x, a.y));
     sorted.sort_by(|a, b| {
         let (pa, pb) = (place(a), place(b));
@@ -131,15 +152,31 @@ mod tests {
         let laptop = display("eDP-1", 0.0, 0.0, true);
         let right = display("DP-2", 1920.0, 0.0, false);
         let below = display("HDMI-1", 0.0, 1080.0, false);
-        let all = [right.clone(), below, laptop, left];
-        let keys: Vec<String> = stops(&all, true).iter().map(|s| s.key().to_owned()).collect();
+        let made = display("Meta-0", 3840.0, 0.0, false);
+        let all = [right.clone(), below, laptop, left, made];
+        let keys: Vec<String> = stops(&all, true, &["Meta-0".into()]).iter().map(|s| s.key().to_owned()).collect();
         assert_eq!(keys, ["eDP-1", "HDMI-1", "DP-2", "DP-1", "virtual"], "left to right, then top to bottom");
-        assert_eq!(stops(&[right], false).len(), 1);
+        assert_eq!(stops(&[right], false, &[]).len(), 1);
+    }
+
+    #[test]
+    fn only_the_virtual_monitor_this_host_made_is_left_out() {
+        let laptop = display("eDP-1", 0.0, 0.0, true);
+        let theirs = display("Meta-0", 1920.0, 0.0, false);
+        let ours = display("Meta-1", 3840.0, 0.0, false);
+        let before = ["Meta-0".to_owned()];
+        let all = [laptop.clone(), theirs.clone(), ours.clone()];
+        let own = own_virtual(&all, Some(&before), &[]);
+        assert_eq!(own, ["Meta-1"], "made since the Virtual Desktop started");
+        let keys: Vec<String> = stops(&all, false, &own).iter().map(|s| s.key().to_owned()).collect();
+        assert_eq!(keys, ["eDP-1", "Meta-0"], "another app's virtual monitor is a screen");
+        assert_eq!(own_virtual(&all, None, &own), ["Meta-1"], "stopped, but still listed: still ours");
+        assert!(own_virtual(&[laptop, theirs], None, &own).is_empty(), "gone: forgotten");
     }
 
     #[test]
     fn a_step_goes_to_the_next_and_wraps() {
-        let all = stops(&[display("eDP-1", 0.0, 0.0, true), display("DP-2", 1920.0, 0.0, false)], true);
+        let all = stops(&[display("eDP-1", 0.0, 0.0, true), display("DP-2", 1920.0, 0.0, false)], true, &[]);
         assert_eq!(shown(&all, None), 0);
         assert_eq!(next(&all, None).as_deref(), Some("DP-2"));
         assert_eq!(next(&all, Some("DP-2")).as_deref(), Some("virtual"));
@@ -150,9 +187,9 @@ mod tests {
 
     #[test]
     fn devices_hear_of_two_stops_or_more_and_not_while_locked() {
-        let one = stops(&[display("eDP-1", 0.0, 0.0, true)], false);
+        let one = stops(&[display("eDP-1", 0.0, 0.0, true)], false, &[]);
         assert_eq!(fields(&one, None, false), None);
-        let two = stops(&[display("eDP-1", 0.0, 0.0, true)], true);
+        let two = stops(&[display("eDP-1", 0.0, 0.0, true)], true, &[]);
         let (count, at, names, virtual_at) = fields(&two, Some(VIRTUAL), false).unwrap();
         assert_eq!((count, at, virtual_at), (2, 2, Some(2)));
         assert_eq!(names, ["eDP-1 screen", "Virtual Desktop"]);

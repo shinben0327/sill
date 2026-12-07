@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "Apache-2.0"
-repository = "https://github.com/Saffsanity/sill"
+repository = "https://github.com/shinben0327/sill"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

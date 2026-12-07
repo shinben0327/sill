@@ -27,7 +27,7 @@
 //! | [`sound`] | AudioPipeline, AudioPacketizer, AudioEncoder | the desktop's sound → AAC-ELD → kind 43 (feature `sound`) |
 //! | [`screen`] | the capture pipeline's owner | start/stop a stream, keyframes, bitrate (GNOME or fake) |
 //! | [`input`] | InputInjector | kind 8 → pointer, buttons, scrolling and keys through Mutter |
-//! | [`pointer`] | PointerControl, PointerWatch, CursorShapeWatcher | who moves the pointer, where it is in the stream (kinds 26, 14) |
+//! | [`pointer`](mod@pointer) | PointerControl, PointerWatch, CursorShapeWatcher | who moves the pointer, where it is in the stream (kinds 26, 14) |
 //! | [`gesture`] | GestureChords | trackpad gestures (kind 28): the rate, the log's names |
 //! | [`keys`] | KeyStrokes, TypedText | HID usages → evdev codes, shortcuts' modifiers, typed text |
 //! | [`desktop`] | WindowCatalog | the window list devices see, actions on windows, launching |

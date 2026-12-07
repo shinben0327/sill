@@ -13,7 +13,7 @@
 //!   at once; an unlock once every witness has said unlocked for [`SETTLE`]. The first reading with
 //!   every witness read is taken as it is.
 //! - **What each reading allows** ([`allowed`]): unlocked, everything; locked, nothing but a
-//!   placeholder that says so ([`placeholder_words`]), and no input. The Mac streams its lock
+//!   placeholder that says so ([`Reading::placeholder_words`]), and no input. The Mac streams its lock
 //!   screen instead, where a paired device types the password; GNOME Shell cannot be captured
 //!   there ([`LOCK_SCREEN_STREAMS`]).
 //! - **What leaves the host** ([`withheld`]): while locked no picture but the placeholder, no

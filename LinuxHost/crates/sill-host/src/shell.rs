@@ -18,22 +18,22 @@ use anyhow::{anyhow, Context as _, Result};
 use zbus::zvariant::OwnedValue;
 
 /// The extension's UUID (its folder's name).
-pub const EXTENSION_UUID: &str = "sill-linux@saffsanity.github.io";
+pub const EXTENSION_UUID: &str = "sill-linux@shinben0327.github.io";
 
 /// The interface version this host speaks (the extension's `Version` property).
 pub const EXTENSION_VERSION: u32 = 4;
 
 /// The extension's files, as `install` writes them.
 pub const EXTENSION_FILES: [(&str, &str); 3] = [
-    ("metadata.json", include_str!("../../../gnome-extension/sill-linux@saffsanity.github.io/metadata.json")),
-    ("extension.js", include_str!("../../../gnome-extension/sill-linux@saffsanity.github.io/extension.js")),
-    ("indicator.js", include_str!("../../../gnome-extension/sill-linux@saffsanity.github.io/indicator.js")),
+    ("metadata.json", include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/metadata.json")),
+    ("extension.js", include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/extension.js")),
+    ("indicator.js", include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/indicator.js")),
 ];
 
 #[zbus::proxy(
-    interface = "io.github.saffsanity.SillLinux.Shell1",
-    default_service = "io.github.saffsanity.SillLinux.Shell",
-    default_path = "/io/github/saffsanity/SillLinux/Shell"
+    interface = "io.github.shinben0327.SillLinux.Shell1",
+    default_service = "io.github.shinben0327.SillLinux.Shell",
+    default_path = "/io/github/shinben0327/SillLinux/Shell"
 )]
 trait Service {
     fn list_windows(&self) -> zbus::Result<Vec<HashMap<String, OwnedValue>>>;

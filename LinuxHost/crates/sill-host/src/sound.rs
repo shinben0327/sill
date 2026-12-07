@@ -10,7 +10,7 @@
 //!   segment (the device resets its decoder and drops the codec's priming).
 //! - **Stamps**: each packet's message carries the wall-clock time of its first decoded sample,
 //!   the capture time of segment frame `index × 512 − priming`, from GStreamer's capture stamps.
-//! - **The encoder** ([`AacEld`]): the Fraunhofer FDK AAC library, built in only with the cargo
+//! - **The encoder** (`AacEld`): the Fraunhofer FDK AAC library, built in only with the cargo
 //!   feature `sound` (its license is not Apache-2.0); without it [`Sound::start`] says why, and the
 //!   devices' Settings say this build sends no sound.
 //! - **Epochs**: each start is a new epoch (its format message first, the packets counting from 0).
@@ -145,8 +145,8 @@ pub enum SoundOut {
 pub struct AacEld {
     inner: fdk_aac::enc::Encoder,
     out: Vec<u8>,
-    /// Its AudioSpecificConfig, the format's cookie.
-    pub cookie: Vec<u8>,
+    /// Its AudioSpecificConfig (the format's cookie wraps it: [`magic_cookie`]).
+    pub asc: Vec<u8>,
     /// The frames its output lags its input (256 at 512 frames a packet).
     pub priming: u32,
 }
@@ -175,8 +175,8 @@ impl AacEld {
         if info.frameLength as usize != FRAMES_PER_PACKET {
             return Err(anyhow!("AAC-ELD made {}-frame packets, not {FRAMES_PER_PACKET}", info.frameLength));
         }
-        let cookie = info.confBuf[..(info.confSize as usize).min(info.confBuf.len())].to_vec();
-        Ok(AacEld { inner, out: vec![0; 8192], cookie, priming: info.nDelay })
+        let asc = info.confBuf[..(info.confSize as usize).min(info.confBuf.len())].to_vec();
+        Ok(AacEld { inner, out: vec![0; 8192], asc, priming: info.nDelay })
     }
 
     /// One block's packet; `None` when the encoder holds it back or fails.
@@ -184,6 +184,53 @@ impl AacEld {
         let made = self.inner.encode(block, &mut self.out).ok()?;
         (made.output_size > 0).then(|| self.out[..made.output_size].to_vec())
     }
+}
+
+/// How the format carries the codec's configuration ([`magic_cookie`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Cookie {
+    /// An ES descriptor around it, as AudioToolbox makes it (tried first).
+    #[default]
+    Descriptor,
+    /// The bare AudioSpecificConfig, as the wire's comment words it (tried when a device plays
+    /// none of the sound with the other).
+    Bare,
+}
+
+impl Cookie {
+    /// The cookie for `asc`.
+    pub fn of(self, asc: &[u8]) -> Vec<u8> {
+        match self {
+            Cookie::Descriptor => magic_cookie(asc),
+            Cookie::Bare => asc.to_vec(),
+        }
+    }
+}
+
+/// The format's cookie, as AudioToolbox makes and takes it: an MPEG-4 ES descriptor (an `esds`
+/// box's body) around the AudioSpecificConfig, not the bare config. The device's decoder takes
+/// its cookie as `kAudioConverterDecompressionMagicCookie`, which wants this form for AAC: the
+/// bare config left the iPhone silent (2026-12-07: the host sent, the device "played none"), and
+/// FFmpeg's AudioToolbox decoder wraps the config the same way (`ffat_get_magic_cookie`), its
+/// encoder unwrapping the cookie Apple's encoder gives. Each descriptor's length in four bytes.
+pub fn magic_cookie(asc: &[u8]) -> Vec<u8> {
+    fn descriptor(out: &mut Vec<u8>, tag: u8, len: usize) {
+        out.push(tag);
+        #[allow(clippy::cast_possible_truncation)] // 7 bits at a time
+        out.extend([21, 14, 7].map(|shift| ((len >> shift) as u8 & 0x7F) | 0x80));
+        #[allow(clippy::cast_possible_truncation)]
+        out.push(len as u8 & 0x7F);
+    }
+    let mut out = Vec::with_capacity(35 + asc.len());
+    descriptor(&mut out, 0x03, 3 + 5 + 13 + 5 + asc.len()); // ES_Descriptor
+    out.extend([0, 0, 0]); // ES_ID 0, no flags
+    descriptor(&mut out, 0x04, 13 + 5 + asc.len()); // DecoderConfigDescriptor
+    out.push(0x40); // objectTypeIndication: MPEG-4 audio
+    out.push(0x15); // streamType 5 (audio) << 2 | upStream 0 | reserved 1
+    out.extend([0; 3 + 4 + 4]); // bufferSizeDB, maxBitrate, avgBitrate
+    descriptor(&mut out, 0x05, asc.len()); // DecoderSpecificInfo: the AudioSpecificConfig
+    out.extend_from_slice(asc);
+    out
 }
 
 /// The epoch's format message.
@@ -230,13 +277,13 @@ impl std::fmt::Debug for Sound {
 impl Sound {
     /// Starts epoch `epoch`: its format, then its packets, to `out`.
     #[cfg(not(feature = "sound"))]
-    pub fn start(_epoch: u32, _out: mpsc::Sender<SoundOut>) -> Result<Sound> {
+    pub fn start(_epoch: u32, _cookie: Cookie, _out: mpsc::Sender<SoundOut>) -> Result<Sound> {
         Err(anyhow!("this build has no sound (built without the cargo feature `sound`)"))
     }
 
     /// Starts epoch `epoch`: its format, then its packets, to `out`.
     #[cfg(feature = "sound")]
-    pub fn start(epoch: u32, out: mpsc::Sender<SoundOut>) -> Result<Sound> {
+    pub fn start(epoch: u32, cookie: Cookie, out: mpsc::Sender<SoundOut>) -> Result<Sound> {
         use gstreamer as gst;
         use gstreamer::prelude::*;
         use gstreamer_app as gst_app;
@@ -247,7 +294,7 @@ impl Sound {
         let encoder = AacEld::new()?;
         let _ = out.try_send(SoundOut::Format {
             epoch,
-            message: format_message(epoch, encoder.cookie.clone(), encoder.priming),
+            message: format_message(epoch, cookie.of(&encoder.asc), encoder.priming),
         });
 
         // What the speakers play: the monitor of the default output, in 10.7 ms chunks.
@@ -408,10 +455,23 @@ mod tests {
     #[test]
     fn aac_eld_makes_a_packet_a_block_and_a_cookie() {
         let mut encoder = AacEld::new().unwrap();
-        assert_eq!(encoder.cookie, [0xF8, 0xE6, 0x40, 0x00], "AOT 39, 48 kHz, stereo, 512 frames");
+        assert_eq!(encoder.asc, [0xF8, 0xE6, 0x40, 0x00], "AOT 39, 48 kHz, stereo, 512 frames");
         assert_eq!(encoder.priming, 256);
         let packet = encoder.encode(&chunk(512, 0)).unwrap();
         assert!(packet.len() < 1000);
+    }
+
+    #[test]
+    fn the_cookie_is_an_es_descriptor_around_the_config() {
+        let cookie = magic_cookie(&[0xF8, 0xE6, 0x40, 0x00]);
+        assert_eq!(
+            cookie,
+            [
+                0x03, 0x80, 0x80, 0x80, 30, 0, 0, 0, // ES_Descriptor
+                0x04, 0x80, 0x80, 0x80, 22, 0x40, 0x15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // DecoderConfig
+                0x05, 0x80, 0x80, 0x80, 4, 0xF8, 0xE6, 0x40, 0x00, // the AudioSpecificConfig
+            ]
+        );
     }
 
     #[test]

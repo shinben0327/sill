@@ -9,8 +9,8 @@
 //! | GNOME Shell | the session bus: `org.gnome.ScreenSaver.GetActive` | the screen shield up |
 //! | TEST ONLY | the file `SILL_TEST_LOCKED_FILE` names | `1` locked, `2` off console; never unlocks |
 //!
-//! Each is read afresh at every look, within [`READ_BOUND`]; one that does not answer counts as
-//! locked. A look happens at start, at any signal from either (logind's `PropertiesChanged`, the
+//! Each is read afresh at every look, within [`READ_BOUND`] (or [`SLOW_READ_BOUND`] asked again);
+//! one that does not answer counts as locked. A look happens at start, at any signal from either (logind's `PropertiesChanged`, the
 //! shield's `ActiveChanged`, GNOME Shell coming or going on the bus), when the coordinator asks (a
 //! stream Mutter ended: the lock screen stops every capture), when a settle ends, every
 //! [`lock::POLL`] while a device is connected (or the test file is named), and every
@@ -33,8 +33,12 @@ use crate::host::Host;
 use crate::lock::{self, Reader, Reading, Seat, Shield, Witnesses};
 use crate::session::Event;
 
-/// A witness that takes longer than this to answer counts as locked.
+/// A witness that takes longer than this to answer is asked again, with [`SLOW_READ_BOUND`].
 pub const READ_BOUND: Duration = Duration::from_millis(500);
+/// A witness that does not answer the second time within this counts as locked. GNOME Shell
+/// stalls for a second or more while monitors come and go (a virtual monitor removed): one
+/// late answer then is not a lock (2026-12-07, a Virtual Desktop step read as locked).
+pub const SLOW_READ_BOUND: Duration = Duration::from_secs(2);
 /// How often the witnesses are read with no device connected (their signals do the rest).
 pub const IDLE_POLL: Duration = Duration::from_secs(30);
 
@@ -143,7 +147,7 @@ impl Buses {
     /// logind's witness.
     async fn seat(&self) -> Seat {
         let Some(c) = &self.system else { return Seat::Unreadable };
-        let read = async {
+        let read = || async {
             let user = LoginUserProxy::builder(c).cache_properties(zbus::proxy::CacheProperties::No).build().await?;
             let (id, path) = user.display().await?;
             if id.is_empty() || path.as_str() == "/" {
@@ -156,29 +160,39 @@ impl Buses {
                 .await?;
             Ok(Seat::Session { active: session.active().await?, locked_hint: session.locked_hint().await? })
         };
-        match tokio::time::timeout(READ_BOUND, read).await {
-            Ok(Ok(seat)) => seat,
-            Ok(Err(e)) => {
+        match patiently(read, "logind").await {
+            Some(Ok(seat)) => seat,
+            Some(Err(e)) => {
                 tracing::debug!("lock: logind: {e}");
                 Seat::Unreadable
             }
-            Err(_) => Seat::Unreadable,
+            None => Seat::Unreadable,
         }
     }
 
     /// GNOME Shell's witness.
     async fn shield(&self) -> Shield {
         let Some(c) = &self.session else { return Shield::Unreadable };
-        let read = async { ScreenSaverProxy::new(c).await?.get_active().await };
-        match tokio::time::timeout(READ_BOUND, read).await {
-            Ok(Ok(up)) => Shield::Up(up),
-            Ok(Err(e)) => {
+        let read = || async { ScreenSaverProxy::new(c).await?.get_active().await };
+        match patiently(read, "org.gnome.ScreenSaver").await {
+            Some(Ok(up)) => Shield::Up(up),
+            Some(Err(e)) => {
                 tracing::debug!("lock: org.gnome.ScreenSaver: {e}");
                 Shield::Unreadable
             }
-            Err(_) => Shield::Unreadable,
+            None => Shield::Unreadable,
         }
     }
+}
+
+/// `read`'s answer within [`READ_BOUND`], or within [`SLOW_READ_BOUND`] asked again; `None` when
+/// neither came.
+async fn patiently<T, F: std::future::Future<Output = T>>(read: impl Fn() -> F, who: &str) -> Option<T> {
+    if let Ok(answer) = tokio::time::timeout(READ_BOUND, read()).await {
+        return Some(answer);
+    }
+    tracing::debug!("lock: {who} is slow to answer; asking again");
+    tokio::time::timeout(SLOW_READ_BOUND, read()).await.ok()
 }
 
 /// Reads every witness once.

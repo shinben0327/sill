@@ -1,13 +1,13 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0 OR GPL-2.0-or-later
 //
 // The Sill Linux host's window service.
 //
 // GNOME on Wayland lets no ordinary process list or arrange other applications' windows; GNOME
 // Shell can. This extension exports what sill-linux needs on the session bus and nothing else:
 //
-//   bus name   io.github.saffsanity.SillLinux.Shell
-//   path       /io/github/saffsanity/SillLinux/Shell
-//   interface  io.github.saffsanity.SillLinux.Shell1   (INTERFACE below)
+//   bus name   io.github.shinben0327.SillLinux.Shell
+//   path       /io/github/shinben0327/SillLinux/Shell
+//   interface  io.github.shinben0327.SillLinux.Shell1   (INTERFACE below)
 //
 // Windows are named by Mutter's window ID (`Meta.Window.get_id()`), the ID Mutter's ScreenCast
 // `RecordWindow` takes as `window-id`, so sill-linux can stream the window it lists.
@@ -30,8 +30,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {SillIndicator} from './indicator.js';
 
-const BUS_NAME = 'io.github.saffsanity.SillLinux.Shell';
-const OBJECT_PATH = '/io/github/saffsanity/SillLinux/Shell';
+const BUS_NAME = 'io.github.shinben0327.SillLinux.Shell';
+const OBJECT_PATH = '/io/github/shinben0327/SillLinux/Shell';
 // Rises with each change a client must know of; additions to the window dictionary do not raise it.
 const VERSION = 4;
 // Changes in a burst (a window resizing, a title typing) become one signal after this many ms.
@@ -43,7 +43,7 @@ const CURSOR_MS = 50;
 
 const INTERFACE = `
 <node>
-  <interface name="io.github.saffsanity.SillLinux.Shell1">
+  <interface name="io.github.shinben0327.SillLinux.Shell1">
     <!-- The windows a person would switch between, front to back. Each is a dictionary:
          id t, title s, app_id s (the .desktop file ID without ".desktop", or the window's
          application ID), app_name s, pid i, focused b, minimized b, fullscreen b, maximized b,

@@ -9,7 +9,7 @@ trackpad gestures. It reads no window contents (Mutter's ScreenCast does the str
 
 It also puts the host's icon and menu in the top bar (`indicator.js`), what Sill's menu bar item
 is on a Mac. The menu is a client of the host's own control interface
-(`io.github.saffsanity.SillLinux1`, `crates/sill-host/src/control.rs`): it reads `Status` (JSON)
+(`io.github.shinben0327.SillLinux1`, `crates/sill-host/src/control.rs`): it reads `Status` (JSON)
 again at each `Changed` signal, changes settings through the host, and shows the pairing window
 (code, QR code, time left) whenever one is open, as a non-modal dialog. With no host running it
 offers to start the `sill-linux.service` user unit (`sill-linux install`).
@@ -28,12 +28,12 @@ Without the extension the host still serves the Desktop and the apps; devices se
 If GNOME has every user extension switched off (the Extensions app's main switch,
 `org.gnome.shell disable-user-extensions`), `sill-linux extension install` and `status` say so.
 
-To remove it: `gnome-extensions uninstall sill-linux@saffsanity.github.io`.
+To remove it: `gnome-extensions uninstall sill-linux@shinben0327.github.io`.
 
 ## The interface
 
-Bus name `io.github.saffsanity.SillLinux.Shell`, object `/io/github/saffsanity/SillLinux/Shell`,
-interface `io.github.saffsanity.SillLinux.Shell1`. Any process of the user's session may call it,
+Bus name `io.github.shinben0327.SillLinux.Shell`, object `/io/github/shinben0327/SillLinux/Shell`,
+interface `io.github.shinben0327.SillLinux.Shell1`. Any process of the user's session may call it,
 as with Mutter's own ScreenCast and RemoteDesktop interfaces.
 
 | Member | What |
@@ -115,3 +115,12 @@ button), so a view closed with the desktop's own keyboard is never mistaken for 
 `LinuxHost/scripts/headless-test.sh` installs this checkout's extension into a private headless
 GNOME Shell and runs the window tests against it (`the_gnome_windows_are_listed_streamed_and_commanded`),
 and the pointer and gestures (`tests/gnome_pointer.rs`).
+
+## License
+
+The extension's files are under your choice of the Apache License 2.0 (the rest of the
+repository's, see its LICENSE) or the GNU General Public License, version 2 or (at your option)
+any later version (`LICENSE-GPL-2.0` here): `SPDX-License-Identifier: Apache-2.0 OR
+GPL-2.0-or-later`. GNOME Shell is under GPL-2.0-or-later, and extensions.gnome.org distributes
+extensions under terms compatible with it; offering both keeps the extension usable there and
+under the same license as the host that installs it.

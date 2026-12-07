@@ -32,11 +32,11 @@ CONF
   # This checkout's GNOME Shell extension (gnome-extension/), installed and enabled in the private
   # data and settings, so the window tests talk to the extension as it is here.
   mkdir -p "$bus/config/glib-2.0/settings" "$bus/data/gnome-shell/extensions"
-  cp -r "$here/../gnome-extension/sill-linux@saffsanity.github.io" "$bus/data/gnome-shell/extensions/"
+  cp -r "$here/../gnome-extension/sill-linux@shinben0327.github.io" "$bus/data/gnome-shell/extensions/"
   cat >"$bus/config/glib-2.0/settings/keyfile" <<KEYS
 [org/gnome/shell]
 welcome-dialog-last-shown-version='9999'
-enabled-extensions=['sill-linux@saffsanity.github.io']
+enabled-extensions=['sill-linux@shinben0327.github.io']
 disable-user-extensions=false
 KEYS
   export GSETTINGS_BACKEND=keyfile XDG_CONFIG_HOME="$bus/config" XDG_DATA_HOME="$bus/data"

@@ -302,4 +302,6 @@ yourself, and think twice before distributing binaries built with it.
 
 Apache-2.0, as the rest of the repository. This directory is a derived work of
 [Sill](https://github.com/Saffsanity/sill) (the wire format and policies mirror its Swift
-sources); see the repository's LICENSE.
+sources); see the repository's LICENSE. The GNOME Shell extension (`gnome-extension/`) is under
+Apache-2.0 OR GPL-2.0-or-later, for GNOME's sake (its README says why). A build with the `sound`
+feature also contains the Fraunhofer FDK AAC library, under its own license (see Sound).

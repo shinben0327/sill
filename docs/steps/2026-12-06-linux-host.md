@@ -14,7 +14,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
 ### 2026-12-06 — M1 built (waiting for the iPhone test)
 - `sill-host`: store, config, TLS (rustls + aws-lc-rs: the post-quantum hybrid key exchange that
   current iOS offers, X25519 otherwise), origin policy, doors, pairing window, sessions,
-  coordinator, Avahi advertising, D-Bus control (`io.github.saffsanity.SillLinux`), terminal QR.
+  coordinator, Avahi advertising, D-Bus control (`io.github.shinben0327.SillLinux`), terminal QR.
 - Ran for real: Avahi registers the host's name as `_sill._tcp`; `busctl --user call … OpenPairing`
   shows a code and QR. `avahi-browse` (avahi-utils) is not installed here.
 - rustls's client-certificate verifier cannot see the ALPN, so the door reads the ClientHello
@@ -53,7 +53,7 @@ Branch `linux-host`, begun 2026-12-06. Plan and milestone checklist: docs/linux-
   appears on the developer's screen and their input is untouched. Both GNOME tests pass there.
 
 ### 2026-12-06 — M4 started: the window service
-- `gnome-extension/sill-linux@saffsanity.github.io`: exports `io.github.saffsanity.SillLinux.Shell1`
+- `gnome-extension/sill-linux@shinben0327.github.io`: exports `io.github.shinben0327.SillLinux.Shell1`
   (ListWindows aa{sv} front to back, Activate, Close, Minimize, SetFullscreen, SetMaximized,
   MoveResize, LaunchApp, signal WindowsChanged settled at 100 ms, property Version = 1). Windows
   are named by `Meta.Window.get_id()`, the ID `RecordWindow` takes. Written against Mutter 18's
@@ -387,8 +387,8 @@ What the first iPhone test asked for, and where each request stands:
   the README gaps; the test switch. Still open, and the maintainer must decide:
   - Commit metadata: a real name and personal email on all commits, plus the `Claude-Session`
     trailers. Keep, or rewrite to a noreply address and strip them before the first push.
-  - The namespace: the extension UUID `sill-linux@saffsanity.github.io`, the D-Bus names
-    `io.github.saffsanity.SillLinux*`, and the URLs in `Cargo.toml` and `metadata.json` claim
+  - The namespace: the extension UUID `sill-linux@shinben0327.github.io`, the D-Bus names
+    `io.github.shinben0327.SillLinux*`, and the URLs in `Cargo.toml` and `metadata.json` claim
     upstream's identity. They should move to the maintainer's own GitHub namespace, which needs
     their handle.
   - The public name ("Sill" is upstream's product name; an unofficial notice is in the README now).
@@ -470,3 +470,60 @@ extension never ran, and without it the host's desktop had no apps either.
 - Checked: unit tests (with and without the feature), the ignored loopback test reading the real
   monitor (`cargo test --features sound --test loopback -- --ignored sound`), headless tests.
   Not yet heard on an iPhone.
+
+### 2026-12-07 — The clipboard after its session ends
+
+- On the iPhone, copy and paste did not work while the headless tests passed. Found: when Mutter
+  ends the clipboard's remote-desktop session by itself (GNOME inhibits remote access, as at the
+  lock screen, and the lock reading may not have caught it), the hub kept the dead board: the
+  device's text went nowhere and no copy came back until every device left. Now the board's end
+  (`HubEvent::Ended`) closes it and it opens again 1 s later; a board that would not open is tried
+  again every 10 s (`HubEvent::Retry`). Test: `a_session_that_ends_by_itself_opens_again`.
+- How the device shares, for testing: a copy on the computer lands on the device's clipboard at
+  once (Share Clipboard on, in the device's Settings); the device's own clipboard goes to the
+  computer only on a tap, the "Paste on ‹name›" chip that shows when Sill comes to the front with
+  new text, or Paste in Settings, and then ⌘V (Control+V here) is pressed for you. Text only:
+  the iOS app sends no images (`ClipboardPolicy`).
+- `cargo doc` is clean.
+
+### 2026-12-07 — Second iPhone test: windows, extra Desktops, a false lock, sound
+
+- **Windows never streamed on the real desktop** ("we stay stuck on one window"): every pick
+  failed with `pipewiresrc: no more input formats`. Mutter offers a window's stream at
+  `max-framerate` 60/1 exactly, a monitor's up to its refresh rate, and the host asked for exactly
+  120. It now asks for a list (the rate wanted, then 60, then 30) and the first that fits is taken
+  (`capture::rates`; a range would settle on its lowest). The headless tests streamed windows at
+  60, so they never saw it. A pipeline that will not start now says why in the element's words.
+- **Extra Desktop stops**: the Virtual Desktop's own virtual monitor (`Meta-0`) was listed as a
+  screen while it ran. As on the Mac (DesktopDisplays' `stage` and `sillDesktop` roles), the
+  monitor this host made is never a stop, and another app's virtual monitor is a screen. Mutter
+  names them all `Meta-N` and says nothing of who made one, so the host notes the virtual monitors
+  there were when its Virtual Desktop started, and the new ones are its own
+  (`displays::own_virtual`).
+- **A false lock**: removing a virtual monitor stalls GNOME Shell for over 500 ms, and an
+  unanswered `org.gnome.ScreenSaver` counted as locked; the reading flipped for 3–5 s ("one is
+  locked"). A slow witness is now asked again with 2 s (`console::patiently`).
+- **The Virtual Desktop's size** follows the Mac's rule (VirtualDesktopSize.swift): the panel in
+  points, at least 800 on the shorter side (it was 640×400).
+- **Sound**: the host captured (the monitor measured −20 dB RMS while Firefox played), encoded and
+  sent epochs, and libav's AAC decoder decodes the packets with the cookie exactly (a 1 kHz tone
+  back at 999 Hz, RMS 7059 of 7071), so the stream is sound; why the phone was silent is not known
+  yet. The log now says every ~10 s what the device reports (`audioBehindMs`, `audioLate`).
+
+### 2026-12-07 — Third iPhone test: an app opened from the phone crashed GNOME Shell; still no sound
+
+- Windows now switch on the phone (the 60 fps fix, once installed).
+- **Opening an app from the phone's Apps list crashed GNOME Shell** (signal 11, after
+  `meta_multi_texture_get_n_planes: assertion 'META_IS_MULTI_TEXTURE (multi_texture)' failed` and
+  `meta_window_set_stack_position_no_sync` assertions), which logs the session out. The app was
+  launched twice (two taps), and its window was screencast, raised and resized the moment it
+  appeared, before it had drawn a frame. A Mutter bug, but the host now leaves a window alone for
+  1.5 s after it appears (`NEW_WINDOW_SETTLE`): a pick of it waits (`pick_due`), and it has no
+  thumbnail until then; a second launch of the same app from the same device within 3 s is
+  dropped. Not yet retried on the real desktop.
+- **Sound**: the device's stats said it played none (`audioBehindMs` absent) while the host sent.
+  The likeliest cause is the cookie: AudioToolbox's AAC magic cookie is an MPEG-4 ES descriptor
+  (the body of an `esds` box) around the AudioSpecificConfig, as FFmpeg's AudioToolbox decoder
+  builds it and its encoder unwraps it; the host sent the bare config. It now sends the descriptor
+  (`sound::magic_cookie`), and if no device has played any sound 8 s after it starts, it starts
+  again once with the bare config (`Cookie::Bare`); the log says which one a device played.
