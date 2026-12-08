@@ -3,9 +3,8 @@
 
 use std::sync::Arc;
 
-use sill_core::host::{Host, HostEvent};
-use sill_core::pairing::CloseReason;
-use sill_core::ui::qr_text;
+use sill_core::host::Host;
+use sill_core::ui::announce;
 use tokio::sync::broadcast::error::RecvError;
 
 #[zbus::proxy(
@@ -66,46 +65,10 @@ pub async fn run(host: Arc<Host>, notify: bool) {
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
-        match event {
-            HostEvent::PairingOffer { code, url, seconds_left, asked_by } => {
-                let grouped = sill_protocol::pairing::code::grouped(&code);
-                let minutes = seconds_left.div_ceil(60);
-                let who = asked_by.as_deref().map(|n| format!("{n} asks to pair. ")).unwrap_or_default();
-                println!("\n{who}Pair a device with this code (open for {minutes} min):\n\n    {grouped}\n");
-                if asked_by.is_none() {
-                    if let Some(qr) = qr_text(&url) {
-                        println!("or scan this in Sill on the iPhone or iPad:\n{qr}");
-                    }
-                }
-                if notify {
-                    notifier
-                        .show(&format!("{who}Pairing code"), &format!("Type {grouped} in Sill on your device."))
-                        .await;
-                }
-            }
-            HostEvent::PairingWrongCode { tries_left } => {
-                println!(
-                    "A wrong code was typed ({tries_left} {} left).",
-                    if tries_left == 1 { "try" } else { "tries" }
-                );
-            }
-            HostEvent::PairingClosed(reason) => {
-                let why = match reason {
-                    CloseReason::Used => "Pairing done.",
-                    CloseReason::Expired => "The pairing code expired.",
-                    CloseReason::Stopped => "Pairing stopped after five wrong codes.",
-                    CloseReason::Cancelled => "Pairing cancelled.",
-                    CloseReason::Withdrawn => "The device no longer needs the code.",
-                    CloseReason::None => continue,
-                };
-                println!("{why}");
-            }
-            HostEvent::Paired { name } => {
-                println!("Paired {name}.");
-                if notify {
-                    notifier.show("Paired", &format!("{name} can now use this computer with Sill.")).await;
-                }
-            }
+        let Some(said) = announce(&event) else { continue };
+        println!("{}", said.text);
+        if let (true, Some((summary, body))) = (notify, said.notice) {
+            notifier.show(&summary, &body).await;
         }
     }
 }

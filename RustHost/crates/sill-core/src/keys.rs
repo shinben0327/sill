@@ -59,6 +59,36 @@ pub enum KeyAction {
     },
 }
 
+/// How typed text with no key of its own (`é` on a US layout, `日`) reaches applications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextEntry {
+    /// GTK's and Qt's Unicode entry: Ctrl+Shift+U, the code in hex, Space (GNOME).
+    #[default]
+    UnicodeEntry,
+    /// Each character as its keysym ([`keysym_of`]), which the platform types as the character
+    /// itself (Windows' `KEYEVENTF_UNICODE`).
+    Keysyms,
+}
+
+/// A character's X keysym: Latin-1's own code, else `0x0100_0000` plus its code point.
+pub fn keysym_of(c: char) -> u32 {
+    let cp = u32::from(c);
+    if (0x20..=0x7E).contains(&cp) || (0xA0..=0xFF).contains(&cp) {
+        cp
+    } else {
+        0x0100_0000 + cp
+    }
+}
+
+/// The character a keysym of [`keysym_of`]'s forms stands for.
+pub fn char_of_keysym(sym: u32) -> Option<char> {
+    match sym {
+        0x20..=0x7E | 0xA0..=0xFF => char::from_u32(sym),
+        0x0100_0000..=0x0110_FFFF => char::from_u32(sym - 0x0100_0000),
+        _ => None,
+    }
+}
+
 /// What a device's ⌘ is on Linux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -164,6 +194,7 @@ struct Down {
 #[derive(Debug, Default)]
 pub struct Keyboard {
     command: CommandKey,
+    text_entry: TextEntry,
     /// Keys down by usage.
     down: HashMap<u16, Down>,
     /// How many reasons hold each evdev code down (a modifier key, a key's synthetic modifier): the
@@ -180,6 +211,11 @@ impl Keyboard {
     /// Changes what ⌘ maps to, for keys pressed from now on.
     pub fn set_command_key(&mut self, command: CommandKey) {
         self.command = command;
+    }
+
+    /// Changes how typed text with no key is entered (the desktop's [`TextEntry`]).
+    pub fn set_text_entry(&mut self, entry: TextEntry) {
+        self.text_entry = entry;
     }
 
     /// Whether any key is down.
@@ -321,7 +357,10 @@ impl Keyboard {
                 '\u{8}' => tap(code::BACKSPACE, &mut out),
                 ' '..='~' => tap_sym(u32::from(c), &mut out),
                 c if c.is_control() => {}
-                c => unicode_entry(c, &mut out),
+                c => match self.text_entry {
+                    TextEntry::UnicodeEntry => unicode_entry(c, &mut out),
+                    TextEntry::Keysyms => tap_sym(keysym_of(c), &mut out),
+                },
             }
         }
         out
@@ -469,6 +508,21 @@ mod tests {
         }
         assert_eq!(out, want);
         assert_eq!(kb.text("\u{8}", 1), [k(code::BACKSPACE, true), k(code::BACKSPACE, false)]);
+        kb.set_text_entry(TextEntry::Keysyms);
+        let sym = |c: char| [Keysym { sym: keysym_of(c), down: true }, Keysym { sym: keysym_of(c), down: false }];
+        assert_eq!(kb.text("é日", 1), [sym('é'), sym('日')].concat(), "each character as itself");
         assert_eq!(kb.text("\u{7}", 1), []);
+    }
+
+    #[test]
+    fn keysyms_and_characters_round_trip() {
+        assert_eq!(keysym_of('A'), 0x41);
+        assert_eq!(keysym_of('é'), 0xE9);
+        assert_eq!(keysym_of('€'), 0x0100_20AC);
+        assert_eq!(keysym_of('😀'), 0x0101_F600);
+        for c in ['A', ' ', '~', 'é', 'ÿ', '€', '日', '😀'] {
+            assert_eq!(char_of_keysym(keysym_of(c)), Some(c));
+        }
+        assert_eq!(char_of_keysym(0xFF0D), None, "a function keysym (Return) is no character");
     }
 }

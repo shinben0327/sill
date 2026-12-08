@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/sill-protocol", "crates/sill-core", "crates/sill-media", "crates/sill-linux"]
+members = ["crates/sill-protocol", "crates/sill-core", "crates/sill-media", "crates/sill-linux", "crates/sill-windows"]
 
 [workspace.package]
 version = "0.1.0"

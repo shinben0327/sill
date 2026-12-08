@@ -86,3 +86,21 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
 - `store::Sealer`: secrets (identity, recognition key, paired devices) are sealed at rest when a
   platform gives one (DPAPI on Windows); settings stay plain text. Linux gives none.
 - `sill-protocol`, `sill-core` and `sill-media` pass check and clippy for Windows.
+
+### 2026-12-08 — phase 4: the `sill-windows` crate, enough for W1
+- `RustHost/crates/sill-windows`: the binary `sill-windows` (`run [--pair]`, `devices`,
+  `remove`, `info`, `login on|off`) runs core with no screen and no desktop yet: the home and
+  remote doors, pairing (code and QR in the terminal), Bonjour, the lock, the store. On Linux it
+  builds a stub that says to run sill-linux.
+- Windows modules (type-checked and linted by `scripts/windows-check.sh`, not yet run):
+  `discovery` (`DnsServiceRegister`), `dpapi` (core's `Sealer` with `CryptProtectData`; the
+  store in `%APPDATA%\Sill`), `autostart` (the `Run` key), `input` (`SendInput`: scan codes,
+  absolute positions over the virtual screen, wheel, `KEYEVENTF_UNICODE` text), `lock`
+  (`WTSSessionInfoEx`: active and the lock flag, polled 1 s while a device is connected, 30 s
+  otherwise). Unsafe is allowed only in those modules, each block with its `SAFETY` reason.
+- Pure and tested here: `keys` (evdev → scan codes, every key core makes has one; buttons; wheel
+  units with the rest carried; stream → virtual-desktop coordinates) and `lock`'s reading.
+- Core: `keys::TextEntry` (GNOME's Ctrl+Shift+U entry, or each character as its keysym, which
+  Windows types as itself; an `InputSink` says which) and `ui::announce` (what the host says
+  about pairing events, shared by the Linux notifier and the Windows terminal).
+- Next: the windows and apps list, clipboard, tray, then the capture pipeline (phase 5).

@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use sill_protocol::messages::{InputEvent, PointerAction, ScrollPhase};
 use tokio::sync::mpsc;
 
-use crate::keys::{self, CommandKey, Device, KeyAction, Keyboard};
+use crate::keys::{self, CommandKey, Device, KeyAction, Keyboard, TextEntry};
 use crate::session::Shared;
 
 /// Evdev button codes.
@@ -99,6 +99,11 @@ pub enum Action {
 pub trait InputSink: Send + Sync {
     /// Applies `actions` in order.
     fn apply(&self, actions: Vec<Action>) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + '_>>;
+
+    /// How it takes typed text with no key ([`TextEntry`]; GNOME's Unicode entry by default).
+    fn text_entry(&self) -> TextEntry {
+        TextEntry::UnicodeEntry
+    }
 }
 
 /// The geometry input lands in.
@@ -394,6 +399,9 @@ async fn run(mut rx: mpsc::Receiver<Command>, command: CommandKey) {
                 Some(Command::Target(next)) => {
                     // A new Mutter session has new virtual devices with nothing down.
                     keyboard.reset();
+                    if let Some((sink, _)) = &next {
+                        keyboard.set_text_entry(sink.text_entry());
+                    }
                     target = next.map(|(sink, geometry)| Target { sink, pointer: Pointer::new(geometry) });
                     settle = target.is_some();
                     warm_up()
