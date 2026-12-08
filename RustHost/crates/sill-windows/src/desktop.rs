@@ -5,6 +5,7 @@
 //! sent when it changes; which are listed and how: [`crate::listing`]. Actions go through
 //! `ShowWindow`, `SetWindowPos` and `WM_CLOSE`. Windows has no full screen of its own (each app
 //! draws its own), so full screen is maximized here. Thumbnails are `PrintWindow`'s picture.
+//! Trackpad gestures press Windows' own shortcuts ([`crate::keys::gesture_chord`]).
 
 #![allow(unsafe_code)] // Windows' API is C: each unsafe block says why it holds
 
@@ -135,6 +136,19 @@ impl Desktop for WindowsDesktop {
                 Ok(Apps { list, icons })
             })
             .await?
+        })
+    }
+
+    fn takes_gestures(&self) -> bool {
+        true
+    }
+
+    fn gesture(&self, gesture: &str) -> Work<String> {
+        let chord = crate::keys::gesture_chord(gesture);
+        Box::pin(async move {
+            let Some((keys, opens)) = chord else { return Ok("nothing: not a gesture Windows has".to_owned()) };
+            tokio::task::spawn_blocking(move || crate::input::chord(keys)).await??;
+            Ok(opens.to_owned())
         })
     }
 

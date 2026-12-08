@@ -236,3 +236,10 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
 - A core test that listens on `::` made Windows Firewall ask about the test binary; it is
   ignored on Windows by default now.
 - The pairing window shows Sill's app icon (it had Windows' blank one); the tray's glyph stays.
+- With the iPhone (after the network was made Private): pinch zoom, the Desktop, opening an
+  app and Send Audio work. Not working: gestures (the Windows desktop took none, so it never
+  offered them; now Windows' own shortcuts) and the Desktop stuck at "Desktop 2" (the
+  Virtual Desktop switch was on and Windows makes none yet; a screen now says so, and the
+  Virtual Desktop is then not a stop).
+- Remote Access through Tailscale needs Tailscale on the PC (not installed yet); the remote
+  door listens on 7455, both IPv4 and IPv6 since the dual-stack fix.

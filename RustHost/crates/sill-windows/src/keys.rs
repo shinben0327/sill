@@ -13,6 +13,35 @@ pub struct Scan {
     pub extended: bool,
 }
 
+/// What a trackpad gesture from a device does on Windows (`GestureChords` on the Mac, the
+/// extension's views on GNOME): the keys of Windows' own shortcut, pressed in order and let go
+/// in reverse (evdev codes, as [`scan_code`] takes), and what it opens, for the log. As Windows'
+/// own touchpad gestures: three fingers up for Task View, down for the desktop.
+///
+/// | Gesture | Mac | Windows |
+/// |---|---|---|
+/// | swipe up | Mission Control | Task View (Win+Tab) |
+/// | swipe down | App Exposé | show the desktop (Win+D; Windows has no App Exposé) |
+/// | swipe left / right | the Space on the right / left | the virtual desktop on the right / left (Ctrl+Win+→ / ←) |
+/// | pinch | Apps | Start (Win) |
+/// | spread | Show Desktop | show the desktop (Win+D) |
+pub fn gesture_chord(gesture: &str) -> Option<(&'static [u32], &'static str)> {
+    const META: u32 = 125;
+    const CTRL: u32 = 29;
+    const TAB: u32 = 15;
+    const D: u32 = 32;
+    const LEFT: u32 = 105;
+    const RIGHT: u32 = 106;
+    Some(match gesture {
+        "swipeUp" => (&[META, TAB], "Task View"),
+        "swipeDown" | "spread" => (&[META, D], "the desktop"),
+        "swipeLeft" => (&[CTRL, META, RIGHT], "the virtual desktop on the right"),
+        "swipeRight" => (&[CTRL, META, LEFT], "the virtual desktop on the left"),
+        "pinch" => (&[META], "Start"),
+        _ => return None,
+    })
+}
+
 /// The scan code of an evdev key code (`KEY_*` in `linux/input-event-codes.h`, what core's
 /// keyboard makes from a HID usage). Codes 1–88 are set 1's own; the rest are mapped by hand.
 /// `None` for a key Windows has no scan code for.
@@ -215,5 +244,17 @@ mod tests {
         // The desktop's corners are its ends, and beyond them is clamped.
         assert_eq!(absolute(0.0, 0.0, (1920, 1440), PixelRect { x: -1920, ..primary }, desktop), (0, 0));
         assert_eq!(absolute(1e6, 1e6, (1, 1), primary, desktop), (65535, 65535));
+    }
+
+    #[test]
+    fn gestures_are_windows_own_shortcuts() {
+        for g in ["swipeUp", "swipeDown", "swipeLeft", "swipeRight", "pinch", "spread"] {
+            let (keys, _) = gesture_chord(g).unwrap();
+            assert!(keys.iter().all(|k| scan_code(*k).is_some()), "{g}: every key has a scan code");
+            assert!(keys.contains(&125), "{g}: with the Windows key");
+        }
+        assert_eq!(gesture_chord("swipeUp").unwrap().0, [125, 15]);
+        assert_eq!(gesture_chord("swipeLeft").unwrap().0, [29, 125, 106], "to the right, as the Mac's Spaces");
+        assert!(gesture_chord("twirl").is_none());
     }
 }

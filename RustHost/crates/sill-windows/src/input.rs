@@ -117,6 +117,33 @@ impl WindowsInput {
     }
 }
 
+/// Presses `keys` (evdev codes) in order and lets them go in reverse: a shortcut.
+pub fn chord(keys: &[u32]) -> Result<()> {
+    let scans: Vec<keys::Scan> = keys.iter().filter_map(|k| keys::scan_code(*k)).collect();
+    let flags = |scan: &keys::Scan, up: bool| {
+        let mut f = KEYEVENTF_SCANCODE;
+        if scan.extended {
+            f |= KEYEVENTF_EXTENDEDKEY;
+        }
+        if up {
+            f |= KEYEVENTF_KEYUP;
+        }
+        f
+    };
+    let inputs: Vec<INPUT> = scans
+        .iter()
+        .map(|s| key(s.code, flags(s, false)))
+        .chain(scans.iter().rev().map(|s| key(s.code, flags(s, true))))
+        .collect();
+    let size = i32::try_from(std::mem::size_of::<INPUT>())?;
+    // SAFETY: `inputs` is a live slice of initialised INPUTs and `size` is their size.
+    let sent = unsafe { SendInput(&inputs, size) };
+    if sent as usize != inputs.len() {
+        bail!("Windows took {sent} of {} key events (the secure desktop, or a window with more rights)", inputs.len());
+    }
+    Ok(())
+}
+
 fn mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
