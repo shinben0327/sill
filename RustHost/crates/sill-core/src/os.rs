@@ -58,11 +58,15 @@ pub fn set_give_up_time(socket: &socket2::SockRef<'_>, after: Duration) {
 /// The system's name, for a host with no name of its own.
 pub const SYSTEM_NAME: &str = if cfg!(windows) { "Windows" } else { "Linux" };
 
-/// This machine's name, when the system says.
+/// This machine's name, when the system says: on Windows its DNS host name as Settings shows it
+/// ("Studio-PC", where `COMPUTERNAME` says "STUDIO-PC").
 pub fn host_name() -> Option<String> {
-    if cfg!(windows) {
-        std::env::var("COMPUTERNAME").ok()
-    } else {
+    #[cfg(windows)]
+    {
+        hostname::get().ok().and_then(|h| h.into_string().ok()).or_else(|| std::env::var("COMPUTERNAME").ok())
+    }
+    #[cfg(not(windows))]
+    {
         fs::read_to_string("/proc/sys/kernel/hostname").ok().or_else(|| std::env::var("HOSTNAME").ok())
     }
 }

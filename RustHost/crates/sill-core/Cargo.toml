@@ -25,5 +25,9 @@ socket2 = { version = "0.6", features = ["all"] }
 resvg = { version = "0.50.0", default-features = false }
 jpeg-encoder = { version = "0.6.1", default-features = false }
 
+[target.'cfg(windows)'.dependencies]
+# The computer's name as Windows' Settings shows it (COMPUTERNAME is the upper-case NetBIOS form).
+hostname = "0.4"
+
 [dev-dependencies]
 tempfile = "3"
