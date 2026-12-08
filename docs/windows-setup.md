@@ -1,0 +1,81 @@
+# Setting up a Windows PC to build and test the Windows host
+
+For the Windows host (`RustHost/crates/sill-windows`, plan: docs/windows-host-plan.md). Windows 10
+or 11, 64-bit. Everything below installs for the current user or from winget; nothing changes
+the Mac app or the Linux host.
+
+## 1. The tools
+
+In PowerShell (not as administrator unless a step says so):
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Rustlang.Rustup -e
+# The MSVC compiler and Windows SDK Rust links with (about 3 GB):
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+Open a new terminal so `git`, `rustup` and `cargo` are on the PATH, then:
+
+```powershell
+rustup default stable-x86_64-pc-windows-msvc
+```
+
+If a build ever asks for NASM or CMake (the TLS library's C code can): `winget install --id
+NASM.NASM -e` and `winget install --id Kitware.CMake -e`.
+
+From phase W2 on (the screen, sound) the host also needs GStreamer, which phase W1 does not:
+the **MSVC 64-bit runtime and development** installers from
+https://gstreamer.freedesktop.org/download/ (complete install), then `pkg-config` for Rust's
+GStreamer crates: `winget install --id bloodrock.pkg-config-lite -e`, with
+`PKG_CONFIG_PATH` set to `C:\Program Files\gstreamer\1.0\msvc_x86_64\lib\pkgconfig` and
+`C:\Program Files\gstreamer\1.0\msvc_x86_64\bin` added to `PATH`.
+
+## 2. The code
+
+```powershell
+git clone https://github.com/shinben0327/sill.git
+cd sill
+git checkout windows-host
+cd RustHost
+cargo build --release -p sill-windows
+```
+
+## 3. First run (phase W1: pairing, sessions, Bonjour)
+
+```powershell
+cargo run --release -p sill-windows -- run --pair
+```
+
+- Windows Defender Firewall asks whether `sill-windows` may use the network the first time it
+  listens: allow it on **private** networks (home Wi-Fi), not public ones.
+- The terminal shows a pairing code and a QR code. In Sill on the iPhone, the PC should appear
+  under its computer name; pick it and type the code (or scan the QR code).
+- What W1 should show: the PC is found, pairing succeeds, the device connects and stays
+  connected. There is no picture yet (the screen comes in W2), so the stream itself stays empty.
+- `sill-windows info` prints the name, Mac ID, key and where its files are
+  (`%APPDATA%\Sill`); `sill-windows devices` lists paired devices.
+
+If something fails, the log in the terminal says what; `$env:RUST_LOG="debug"` before
+`cargo run` says more.
+
+## 4. Checklist for each phase
+
+| Phase | What to try | Works when |
+|---|---|---|
+| W1 | `run --pair`, pair the iPhone, reconnect after quitting and starting again | found on Bonjour, paired, connects again without pairing |
+| W2 | The Desktop on the iPhone; tap, drag, scroll, type | picture follows the screen, input lands where aimed |
+| W3 | Windows and apps in Sill; stream one window; open an app | the list matches, a window is sized to the device and put back |
+| W4 | Tray menu, clipboard both ways, Send Audio, lock the PC, Launch at Login | each as on the Mac and Linux hosts |
+| W5 | The Virtual Desktop (needs the Virtual Display Driver) | a monitor appears at the device's size, goes when stopped |
+
+## 5. Working with Claude on Windows
+
+Install Claude Code on Windows and open it in the `sill` folder. Everything it needs is in the
+repository, not in the Linux session's memory:
+
+- `RustHost/CLAUDE.md`: the hosts' rules (checks, never touching the real session, commit style).
+- docs/windows-host-plan.md: the plan, its phases and the answers already given.
+- docs/steps/2026-12-07-windows-host.md: what was done and what is next, newest last.
+
+Tell it which phase you are testing and paste what the terminal shows.

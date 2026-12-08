@@ -104,3 +104,11 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   Windows types as itself; an `InputSink` says which) and `ui::announce` (what the host says
   about pairing events, shared by the Linux notifier and the Windows terminal).
 - Next: the windows and apps list, clipboard, tray, then the capture pipeline (phase 5).
+
+### 2026-12-08 — phase 6 early: docs/windows-setup.md
+- The Windows machine's setup (winget: Git, rustup, the VS Build Tools' C++ workload; GStreamer
+  only from W2), building `windows-host`, the first run for W1, a checklist per phase, and how
+  Claude on Windows picks up the work from the repository. Written now so the first reboot can
+  try W1 whatever else is done by then.
+- `sill-windows` no longer depends on `sill-media` until the capture pipeline uses it (phase 5),
+  so W1 builds without GStreamer.

@@ -15,7 +15,6 @@ path = "src/main.rs"
 
 [dependencies]
 sill-core = { path = "../sill-core" }
-sill-media = { path = "../sill-media" }
 sill-protocol = { path = "../sill-protocol" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -39,7 +38,3 @@ windows = { version = "0.101", features = [
 
 [dev-dependencies]
 tempfile = "3"
-
-[features]
-# Sound (kind 43): AAC-ELD by the Fraunhofer FDK AAC library; see README.md, "Sound".
-sound = ["sill-media/sound"]

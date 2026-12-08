@@ -192,7 +192,8 @@ Before the reboot, on Linux (each a commit, all checks green, Linux behaviour un
    Windows here; their pure parts (HID → scan codes, coordinates, window filters) tested here.
 5. The Windows pipeline in `sill-media` (the source element and encoders by name), type-checked.
 6. `docs/windows-setup.md`: the Windows machine's setup (winget: Git, Rust, Visual Studio Build
-   Tools, GStreamer runtime and development packages), and the first-boot checklist.
+   Tools, GStreamer runtime and development packages), and the first-boot checklist. Written
+   2026-12-08, before phases 4 and 5 were finished, so W1 can be tried at the first reboot.
 
 On Windows, after the reboot:
 
