@@ -1,0 +1,29 @@
+[package]
+name = "sill-core"
+description = "The Sill host without an operating system: trust, sessions, the coordinator, settings and the Mac's rules, for every platform's host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sill-protocol = { path = "../sill-protocol" }
+anyhow = "1"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "logging"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging"] }
+toml = "0.9"
+tracing = "0.1"
+if-addrs = "0.13"
+socket2 = { version = "0.6", features = ["all"] }
+resvg = { version = "0.50.0", default-features = false }
+jpeg-encoder = { version = "0.6.1", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

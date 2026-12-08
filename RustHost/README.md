@@ -26,7 +26,7 @@ sudo apt install build-essential pkg-config libgstreamer1.0-dev libgstreamer-plu
 
 # 2. Build and install `sill-linux` into ~/.cargo/bin (on your PATH with rustup); add
 #    `--features sound` to send the computer's sound too (see Sound, below)
-cargo install --locked --path crates/sill-host
+cargo install --locked --path crates/sill-linux
 
 # 3. Set it up as an app: the GNOME Shell extension (windows, gestures, the top-bar icon), a
 #    systemd user unit that runs the host, and "Sill Linux host" in the app grid
@@ -83,7 +83,9 @@ packagers (it expects the binary in `~/.cargo/bin`).
 | Path | What |
 |---|---|
 | `crates/sill-protocol/` | The wire in pure Rust (no I/O): framing, payloads, identities, pairing. Mirrors `Sources/StreamProtocol/` and carries its known-answer tests. |
-| `crates/sill-host/` | The host library and the `sill-linux` binary. |
+| `crates/sill-core/` | The host without an operating system: trust, doors, sessions, the coordinator, settings, the Mac's rules, and the traits a platform implements. |
+| `crates/sill-media/` | Encoding through GStreamer: the HEVC pipeline and AAC-ELD sound (feature `sound`). |
+| `crates/sill-linux/` | The GNOME platform (Mutter, the extension's client, Avahi, D-Bus control, systemd) and the `sill-linux` binary. |
 | `gnome-extension/` | The GNOME Shell extension: windows, the pointer, gestures ([its README](gnome-extension/README.md)). |
 | `scripts/` | The headless GNOME test harness and its probe window. |
 | `packaging/` | A systemd user unit. |
@@ -233,7 +235,7 @@ A new bitrate is changed while the stream runs; a new frame rate, sharpness or s
 stream again (a fraction of a second), as on the Mac. The software encoder (x265) runs at most
 60 fps at Standard sharpness.
 
-`SILL_LINUX_ENCODER=nvenc|vaapi|x265` forces a video encoder; `RUST_LOG=sill_host=debug` logs more.
+`SILL_LINUX_ENCODER=nvenc|vaapi|x265` forces a video encoder; `RUST_LOG=sill_core=debug,sill_linux=debug` logs more.
 
 For tests only: `SILL_TEST_LOCKED_FILE` (above), and in debug builds `SILL_TEST_ASK_AS_DEVICE`,
 which judges pairing asks from this machine as a device's (as `SILL_TEST_ASK_AS_DEVICE` on the
@@ -278,13 +280,13 @@ yourself, and think twice before distributing binaries built with it.
 ## Troubleshooting
 
 - **`sill-linux: command not found`**: install it (`cargo install --locked --path
-  crates/sill-host`, into `~/.cargo/bin`), or use `cargo run --release -- <command>` here.
+  crates/sill-linux`, into `~/.cargo/bin`), or use `cargo run --release -- <command>` here.
 - **The device doesn't list the computer**: check `avahi-daemon` runs and the firewall (above);
   both must be on the same network, or use Remote Access.
 - **No windows on the device, only the Desktop**: the extension isn't active; run
   `sill-linux extension status`, and log out and in after installing it.
 - **A black or frozen picture**: `sill-linux check-video` says which encoder runs and why;
-  `SILL_LINUX_ENCODER=x265` forces the software one. `RUST_LOG=sill_host=debug` logs more.
+  `SILL_LINUX_ENCODER=x265` forces the software one. `RUST_LOG=sill_core=debug,sill_linux=debug` logs more.
 
 ## Rules for this directory
 

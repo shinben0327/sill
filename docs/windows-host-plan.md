@@ -50,9 +50,9 @@ the capture border.
 
 ## 3. One code base for every non-Mac host
 
-Today `RustHost/` (`LinuxHost/` until 2026-12-07) is one workspace with two crates:
+Until 2026-12-08 `RustHost/` (`LinuxHost/` until 2026-12-07) was one workspace with two crates:
 `sill-protocol` (the wire, no I/O) and `sill-host` (everything else, GNOME code beside
-platform-free code). The platform-free part is
+platform-free code); phase 2 split it as below. The platform-free part is
 most of it: pairing, trust, doors, sessions, the coordinator, settings, the lock rules, the
 Desktop's stops, window sizing rules, thumbnails' schedule, the clipboard policy, the sound
 packetizer, the pointer and input logic. The split:
@@ -65,15 +65,16 @@ RustHost/                       (LinuxHost/ until 2026-12-07)
                                 origin, reach, remote, door, session, coordinator, quality,
                                 displays, lock (rules), fit (rules), thumbnails (schedule),
                                 clipboard (policy, hub), pointer, gesture, input (logic), keys
-                                (the HID model), sound (packetizer), ui (QR, SVG)
-                                + platform.rs: the traits a platform implements (§3.1)
+                                (the HID model), sound (packetizer, messages, SoundSource),
+                                ui (QR, SVG), menu (the menu's status and actions), advertise
+                                (the TXT record), video (capture events, window placement),
+                                apps (the list's type); the traits a platform implements (§3.1)
     sill-media/                 encoding shared by platforms: the GStreamer HEVC pipeline (its
-                                source element is the platform's), AAC-ELD (feature `sound`),
-                                JPEG
-    sill-gnome/                 Linux GNOME: mutter, shell (the extension's client), console
-                                (logind, screen shield), Avahi, the GNOME clipboard, D-Bus
-                                control, systemd unit, desktop entries, PipeWire sound source;
-                                binary `sill-linux`
+                                source element is the platform's), AAC-ELD (feature `sound`)
+    sill-linux/                 Linux GNOME: mutter, shell (the extension's client), console
+                                (logind, screen shield), Avahi, gnome_clipboard, gnome_desktop,
+                                gnome_screen, D-Bus control over core's menu, notifications,
+                                systemd unit, desktop entries; binary `sill-linux`
     sill-windows/               Windows: capture, input, windows and apps, DNS-SD, WASAPI,
                                 clipboard, session lock, tray, Run key, firewall; binary
                                 `sill-windows`
@@ -97,8 +98,13 @@ names no GNOME type:
   on Windows), with the pairing window.
 - `Autostart`: install, remove, status.
 
-A `Platform` value holds one of each and goes to `sill_core::run`. Each binary builds its own; the
-tests build fakes, as `tests/loopback.rs` does now. Rules stay where they are: `cfg(target_os)`
+As built in phase 2 (2026-12-08): the coordinator takes a `Desktop`, a `Screen`
+(`Coordinator::new`), a `Board` (`with_clipboard`) and a `SoundSource` (`with_sound`), and names
+no GNOME type; `menu` holds what a menu shows and does, so the D-Bus control and a Windows tray
+are thin faces over it. The lock's witnesses, the advertiser and autostart are called only by each
+binary (they feed `Host`, which core already owns), so they need no trait in core; a `Platform`
+bundle and `sill_core::run` come when `sill-windows`' `main` would otherwise repeat `sill-linux`'s.
+The tests build fakes, as `tests/loopback.rs` does. Rules stay where they are: `cfg(target_os)`
 appears only in `sill-media` (which source element) and in the binaries' crates, never in core.
 
 ### 3.2 Versions of one platform
@@ -107,7 +113,7 @@ A version difference is found at run time and kept in one module per backend, wi
 each known version, never by compiling separate builds:
 
 - GNOME: Mutter's ScreenCast and RemoteDesktop carry a `Version` property and the shell its
-  `ShellVersion`; `sill-gnome::compat` turns them into the few switches the code needs (for
+  `ShellVersion`; `sill_linux::compat` turns them into the few switches the code needs (for
   example whether a window stream reports its `size`). The extension lists every GNOME version it
   runs on in `metadata.json` (45 and later share its ES-module form, so 46 through 50).
 - Windows: the build number (`RtlGetVersion`) decides per-app sound and the border.
@@ -175,10 +181,10 @@ Windows 10).
 Before the reboot, on Linux (each a commit, all checks green, Linux behaviour unchanged):
 
 1. This plan; the host's own `CLAUDE.md` (its rules, for any agent on any machine); the step file.
-2. Split the workspace (§3): `sill-core`, `sill-media`, `sill-gnome`; the platform seam (§3.1).
-   Every Linux test passes unchanged.
+2. Split the workspace (§3): `sill-core`, `sill-media`, `sill-linux`; the platform seam (§3.1).
+   Every Linux test passes unchanged. Done 2026-12-08.
 3. `scripts/container-test.sh`: Ubuntu 24.04 and 26.04 images; fix what GNOME 46 needs
-   (`sill-gnome::compat`, the extension's `shell-version`).
+   (`sill_linux::compat`, the extension's `shell-version`).
 4. `sill-windows` crate: the platform pieces that need no capture (discovery, store with DPAPI,
    windows list, input, clipboard, lock, tray, autostart, firewall rules), type-checked for
    Windows here; their pure parts (HID → scan codes, coordinates, window filters) tested here.

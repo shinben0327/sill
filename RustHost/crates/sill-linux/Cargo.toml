@@ -1,0 +1,38 @@
+[package]
+name = "sill-linux"
+description = "A Linux (GNOME/Wayland) host for the Sill iPhone and iPad app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "sill-linux"
+path = "src/main.rs"
+
+[dependencies]
+sill-core = { path = "../sill-core" }
+sill-media = { path = "../sill-media" }
+sill-protocol = { path = "../sill-protocol" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+toml = "0.9"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-util = { version = "0.3", default-features = false }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+resvg = { version = "0.50.0", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging"] }
+
+[features]
+# Sound (kind 43): AAC-ELD by the Fraunhofer FDK AAC library, built from source. Off by default:
+# that library is under its own license (not Apache-2.0); see README.md, "Sound".
+sound = ["sill-media/sound"]

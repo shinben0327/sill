@@ -31,3 +31,21 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
 - The user: rename to `RustHost/` (done on `linux-host`), GStreamer on Windows, test on the real
   Windows install. `windows-host` is `linux-host` plus this branch's commits, rebuilt after the
   rename. They reboot into Windows the next day; until then the "before the reboot" phases.
+
+### 2026-12-08 — phase 2, the split
+- `RustHost/crates/sill-host` is now three crates: `sill-core` (no operating system: trust,
+  doors, sessions, the coordinator, settings, the Mac's rules, the platform traits; depends on no
+  zbus or GStreamer), `sill-media` (the GStreamer HEVC pipeline and AAC-ELD) and `sill-linux`
+  (the GNOME platform and the `sill-linux` binary). Files were moved with `git mv` where whole,
+  and split where GNOME code sat beside platform-free code (desktop, screen, clipboard, ui, apps,
+  capture, sound).
+- New seams: `sound::SoundSource` (the coordinator's `with_sound`; `NoSound` by default, so a
+  coordinator in a test sends no sound and says so), `menu` (the status menu's model and its
+  actions, which `control.rs` now only puts on D-Bus), `displays::{Display, Monitor}` and
+  `fit::Rect` (were Mutter's and the shell's), `advertise::txt_record`.
+- Same tests before and after (178 test functions), all green: fmt, clippy plain and with
+  `sound`, `cargo test` both ways, `cargo doc` with warnings denied, `scripts/headless-test.sh`.
+- Installing from source is now `cargo install --locked --path crates/sill-linux --features sound`
+  (README updated). The user's installed binary was not touched.
+- Not yet: `cargo check --target x86_64-pc-windows-gnu` for core (the target and a MinGW C
+  compiler for aws-lc-sys are phase 4's first step).

@@ -1566,16 +1566,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "sill-host"
+name = "sill-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap",
- "fdk-aac",
- "futures-util",
- "gstreamer",
- "gstreamer-app",
- "gstreamer-video",
  "if-addrs",
  "jpeg-encoder",
  "qrcode",
@@ -1586,13 +1580,46 @@ dependencies = [
  "sill-protocol",
  "socket2",
  "tempfile",
- "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "sill-linux"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures-util",
+ "resvg",
+ "serde_json",
+ "sill-core",
+ "sill-media",
+ "sill-protocol",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "zbus",
+]
+
+[[package]]
+name = "sill-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fdk-aac",
+ "gstreamer",
+ "gstreamer-app",
+ "gstreamer-video",
+ "sill-core",
+ "sill-protocol",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

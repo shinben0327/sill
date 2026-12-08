@@ -9,7 +9,7 @@ trackpad gestures. It reads no window contents (Mutter's ScreenCast does the str
 
 It also puts the host's icon and menu in the top bar (`indicator.js`), what Sill's menu bar item
 is on a Mac. The menu is a client of the host's own control interface
-(`io.github.shinben0327.SillLinux1`, `crates/sill-host/src/control.rs`): it reads `Status` (JSON)
+(`io.github.shinben0327.SillLinux1`, `crates/sill-linux/src/control.rs`): it reads `Status` (JSON)
 again at each `Changed` signal, changes settings through the host, and shows the pairing window
 (code, QR code, time left) whenever one is open, as a non-modal dialog. With no host running it
 offers to start the `sill-linux.service` user unit (`sill-linux install`).
@@ -72,7 +72,7 @@ client draws around it), `monitor i`, `workspace i` (-1: every workspace),
 Mutter streams a window as a picture the size of its monitor with the window's *buffer* at the
 top left: the frame plus the shadows a client-side-decorated window draws. Pointer positions for
 the stream are in that picture. The host crops the picture to the frame (`buffer` → `frame`
-offset) and adds the same offset to pointer positions (`RustHost/crates/sill-host/src/screen.rs`,
+offset) and adds the same offset to pointer positions (`RustHost/crates/sill-linux/src/gnome_screen.rs`,
 `window_crop`).
 
 ## Thumbnails
