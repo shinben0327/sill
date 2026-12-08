@@ -11,6 +11,42 @@ pub const GLYPHS: [&str; 3] = [
     include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/icons/sill-streaming-symbolic.svg"),
 ];
 
+/// Sill's app icon (the iPhone app's and the site's), for the pairing window's title bar and
+/// taskbar button.
+pub const APP_ICON: &str = include_str!("../../../../design/AppIcon.svg");
+
+/// The app icon's corner radius over its side: the rounded square the Mac and iPhone mask it
+/// with (the picture itself is square to its edges).
+const APP_ICON_CORNER: f64 = 0.2237;
+
+/// [`APP_ICON`] drawn by [`sill_core::ui::render_svg`] (premultiplied RGBA, `side`×`side`) as
+/// an icon's BGRA: straight alpha, its corners rounded (smoothly, a pixel's coverage at a time).
+pub fn app_icon_pixels(rgba: &[u8], side: u32) -> Vec<u8> {
+    let n = f64::from(side);
+    let r = n * APP_ICON_CORNER;
+    rgba.chunks_exact(4)
+        .enumerate()
+        .flat_map(|(i, p)| {
+            let index = u32::try_from(i).unwrap_or(u32::MAX);
+            // Pixel centres; the distance past a corner's circle, inside the corner's square.
+            let (x, y) = (f64::from(index % side.max(1)) + 0.5, f64::from(index / side.max(1)) + 0.5);
+            let dx = (r - x).max(x - (n - r)).max(0.0);
+            let dy = (r - y).max(y - (n - r)).max(0.0);
+            let coverage = (r - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // within 0..=255
+            let alpha = (f64::from(p[3]) * coverage).round() as u8;
+            let straight = |c: u8| {
+                if p[3] == 0 {
+                    0
+                } else {
+                    u8::try_from(u32::from(c) * 255 / u32::from(p[3])).unwrap_or(255)
+                }
+            };
+            [straight(p[2]), straight(p[1]), straight(p[0]), alpha]
+        })
+        .collect()
+}
+
 /// Which of [`GLYPHS`] shows `status`.
 pub fn glyph(status: &Status) -> usize {
     match (status.connected.is_empty(), status.streaming.is_some()) {
@@ -84,5 +120,19 @@ mod tests {
             assert!(icon_pixels(&rgba, true).chunks(4).all(|p| p[..3] == [0, 0, 0]));
         }
         assert_eq!(bgra(&[1, 2, 3, 255]), [3, 2, 1, 255]);
+    }
+
+    #[test]
+    fn the_app_icon_draws_with_rounded_corners() {
+        let side = 32;
+        let rgba = sill_core::ui::render_svg(APP_ICON, side, side).unwrap();
+        let px = app_icon_pixels(&rgba, side);
+        let at = |x: u32, y: u32| &px[usize::try_from((y * side + x) * 4).unwrap()..][..4];
+        assert_eq!(at(0, 0)[3], 0, "a corner is cut away");
+        assert_eq!(at(31, 31)[3], 0);
+        assert_eq!(at(16, 0)[3], 255, "an edge's middle is kept");
+        assert_eq!(at(16, 16)[3], 255);
+        // Premultiplied half-transparent red becomes straight red, in BGRA.
+        assert_eq!(app_icon_pixels(&[128, 0, 0, 128], 1)[..3], [0, 0, 255]);
     }
 }

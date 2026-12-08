@@ -32,7 +32,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
@@ -41,11 +41,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, KillTimer, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow,
-    TrackPopupMenu, TranslateMessage, BS_PUSHBUTTON, CW_USEDEFAULT, HICON, HMENU, ICONINFO, MF_CHECKED, MF_GRAYED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSMICON, SW_SHOW, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_NULL,
-    WM_PAINT, WM_SETFONT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU, WS_VISIBLE,
+    TrackPopupMenu, TranslateMessage, BS_PUSHBUTTON, CW_USEDEFAULT, HICON, HMENU, ICONINFO, ICON_BIG, ICON_SMALL,
+    MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXICON, SM_CXSMICON, SW_SHOW,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+    WM_CONTEXTMENU, WM_DESTROY, WM_NULL, WM_PAINT, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_CAPTION, WS_CHILD, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_VISIBLE,
 };
 
 use crate::win::{self, wide};
@@ -540,6 +540,49 @@ fn scaled(v: i32, scale: f64) -> i32 {
     v
 }
 
+/// Sill's app icon at `side` pixels.
+fn app_icon(side: i32) -> Option<HICON> {
+    let pixels = u32::try_from(side).ok()?;
+    let rgba = sill_core::ui::render_svg(crate::look::APP_ICON, pixels, pixels)?;
+    icon(&crate::look::app_icon_pixels(&rgba, pixels), side)
+}
+
+thread_local! {
+    /// The app icon, large and small, for the window's DPI they were made at (made once per DPI).
+    static APP_ICONS: std::cell::RefCell<Option<(u32, HICON, HICON)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Gives a window Sill's icon in its title bar, its taskbar button and Alt+Tab, at its DPI.
+fn set_app_icon(window: HWND, dpi: u32) {
+    let icons = APP_ICONS.with(|cell| {
+        let mut held = cell.borrow_mut();
+        if let Some((made, big, small)) = *held {
+            if made == dpi {
+                return Some((big, small));
+            }
+            // SAFETY: icons this thread made; windows given them before have their own copies
+            // replaced below, or are gone.
+            unsafe {
+                let _ = DestroyIcon(big);
+                let _ = DestroyIcon(small);
+            }
+        }
+        // SAFETY: reads values.
+        let (big, small) =
+            unsafe { (GetSystemMetricsForDpi(SM_CXICON, dpi), GetSystemMetricsForDpi(SM_CXSMICON, dpi)) };
+        let made = (app_icon(big.clamp(16, 256))?, app_icon(small.clamp(16, 256))?);
+        *held = Some((dpi, made.0, made.1));
+        Some(made)
+    });
+    if let Some((big, small)) = icons {
+        // SAFETY: the window is this thread's; the icons outlive it (kept in APP_ICONS).
+        unsafe {
+            let _ = SendMessageW(window, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(big.0 as isize)));
+            let _ = SendMessageW(window, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
+        }
+    }
+}
+
 fn make_pairing_window() -> Option<u64> {
     let module = module()?;
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -562,6 +605,7 @@ fn make_pairing_window() -> Option<u64> {
         )
         .ok()?;
         let dpi = GetDpiForWindow(window).max(96);
+        set_app_icon(window, dpi);
         let scale = f64::from(dpi) / 96.0;
         let mut frame =
             RECT { left: 0, top: 0, right: scaled(PAIRING_SIZE.0, scale), bottom: scaled(PAIRING_SIZE.1, scale) };
