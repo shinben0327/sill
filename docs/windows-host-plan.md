@@ -189,7 +189,9 @@ Before the reboot, on Linux (each a commit, all checks green, Linux behaviour un
    `sill_linux::compat` yet.
 4. `sill-windows` crate: the platform pieces that need no capture (discovery, store with DPAPI,
    windows list, input, clipboard, lock, tray, autostart, firewall rules), type-checked for
-   Windows here; their pure parts (HID → scan codes, coordinates, window filters) tested here.
+   Windows here; their pure parts (HID → scan codes, coordinates, window filters) tested here. Done
+   2026-12-08 but for firewall rules: Windows asks on the first listen (docs/windows-setup.md),
+   and a rule made without asking needs administrator rights, so it waits for the installer (W6).
 5. The Windows pipeline in `sill-media` (the source element and encoders by name), type-checked.
 6. `docs/windows-setup.md`: the Windows machine's setup (winget: Git, Rust, Visual Studio Build
    Tools, GStreamer runtime and development packages), and the first-boot checklist. Written

@@ -80,6 +80,9 @@ mod windows_main {
         /// Do not advertise on Bonjour.
         #[arg(long)]
         no_advertise: bool,
+        /// No icon in the notification area (the terminal alone).
+        #[arg(long)]
+        no_tray: bool,
     }
 
     pub fn main() -> Result<()> {
@@ -156,6 +159,17 @@ mod windows_main {
         let coordinator = Coordinator::new(Arc::clone(&host), Arc::new(WindowsDesktop::new()), Arc::new(NoScreen))
             .with_clipboard(Arc::new(WindowsBoard));
         let coordinator = tokio::spawn(coordinator.run(events_rx));
+        let tray = if args.no_tray {
+            None
+        } else {
+            match sill_windows::tray::Tray::start(Arc::clone(&host), events_tx.clone()).await {
+                Ok(tray) => Some(tray),
+                Err(e) => {
+                    tracing::warn!("no icon in the notification area: {e:#}");
+                    None
+                }
+            }
+        };
         let printer = Arc::clone(&host);
         tokio::spawn(async move {
             let mut events = printer.subscribe();
@@ -217,6 +231,7 @@ mod windows_main {
         if let Some(a) = advertisement {
             a.withdraw().await;
         }
+        drop(tray);
         Ok(())
     }
 }

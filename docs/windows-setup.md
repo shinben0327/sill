@@ -56,6 +56,10 @@ cargo run --release -p sill-windows -- run --pair
 - Already there without a picture: the device's window bar lists the PC's windows with
   thumbnails, "All apps" lists the Start menu's apps with their icons and opens one, and text
   copied on either side reaches the other (once the device subscribes, as with the Mac).
+- Sill's icon sits in the notification area (perhaps under the ^ overflow arrow; drag it out
+  to keep it in view). Its menu has what the Mac's and GNOME's have: Pair iPhone or iPad…,
+  the stream settings, Remote Access, Paired Devices, Launch at Login, Quit. Pairing opens a
+  window with the code and QR code. `run --no-tray` keeps to the terminal.
 - `sill-windows info` prints the name, Mac ID, key and where its files are
   (`%APPDATA%\Sill`); `sill-windows devices` lists paired devices.
 

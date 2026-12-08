@@ -138,3 +138,23 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
 - `sill-windows run` now gives core this desktop and clipboard (still no screen). All of it is
   type-checked and linted for Windows; none has run on Windows yet. Next: the tray menu, firewall
   rules, then the capture pipeline (phase 5).
+
+### 2026-12-08 — phase 4: the tray menu and the pairing window on Windows
+- Core: the menu's lines (`menu::items`: the same items, words and order as the GNOME menu's
+  `indicator.js`) and what picking one does (`menu::perform`, with the platform's Launch at
+  Login passed in; it says when the coordinator must hear `SettingsChanged`), the status line,
+  the pairing window's words (`menu::pairing_text`, `time_left`), and `ui::render_svg` for a
+  platform that draws pictures itself. Tested here against a real `Host` in a temporary store.
+- `look` (pure, tested): which glyph shows (idle, connected, streaming; the extension's SVGs,
+  drawn from Sill.app's glyph), drawn white on a dark taskbar and black on a light one, and the
+  tooltip cut to Windows' 127 characters.
+- `tray`: one thread with a hidden window: the notification-area icon (`Shell_NotifyIconW`,
+  version 4; added again when Explorer restarts; redrawn when the theme changes), its popup
+  menu from `menu::items`, notifications for what the host says about pairing (as GNOME's
+  notifications), and the pairing window (title, words, the QR code, the code, the time left,
+  Cancel; closing it cancels, as Sill.app's). The host's changes reach the thread as a posted
+  message; window procedures never hold the state across a Windows call that sends messages
+  back. `run --no-tray` keeps to the terminal.
+- Firewall rules wait for the installer (W6): Windows asks on the first listen, and a rule made
+  without asking needs administrator rights. Phase 4 is otherwise done; next is phase 5, the
+  capture pipeline in `sill-media` and a Windows `Screen`.
