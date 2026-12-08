@@ -164,7 +164,7 @@ fn tunnels(snapshot: &Snapshot) -> Vec<(String, String)> {
 
 /// What a tunnel is called, from its interface's name.
 pub fn tunnel_via(interface: &str) -> String {
-    if interface.starts_with("tailscale") {
+    if interface.to_ascii_lowercase().starts_with("tailscale") {
         "Tailscale".into()
     } else if interface.starts_with("wg") {
         format!("WireGuard ({interface})")
@@ -188,9 +188,11 @@ pub fn lan_via(interface: &str) -> String {
 
 /// A container or virtual-machine bridge, never the network a device is on.
 pub fn is_virtual_bridge(interface: &str) -> bool {
+    // Linux's, and Windows' Hyper-V switches ("vEthernet (WSL)", "vEthernet (Default Switch)").
     ["docker", "br-", "virbr", "veth", "lxcbr", "lxdbr", "mpqemubr", "vmnet", "vboxnet", "podman", "cni", "incusbr"]
         .iter()
         .any(|p| interface.starts_with(p))
+        || interface.starts_with("vEthernet")
 }
 
 /// The primary Wi-Fi or Ethernet interface and its IPv4: the default route's when that is a LAN
@@ -416,8 +418,11 @@ async fn resolves_to(name: &str, ours: &[IpAddr]) -> bool {
 /// to the interface's address.
 pub async fn magic_dns(snapshot: &Snapshot) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    let interfaces: Vec<String> =
-        tunnels(snapshot).into_iter().map(|(interface, _)| interface).filter(|i| i.starts_with("tailscale")).collect();
+    let interfaces: Vec<String> = tunnels(snapshot)
+        .into_iter()
+        .map(|(interface, _)| interface)
+        .filter(|i| i.to_ascii_lowercase().starts_with("tailscale"))
+        .collect();
     if interfaces.is_empty() {
         return out;
     }

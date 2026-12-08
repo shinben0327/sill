@@ -47,11 +47,15 @@ pub enum InterfaceKind {
     Lan,
 }
 
-/// The kind of interface `name` is, by the names Linux and the common VPNs use.
+/// The kind of interface `name` is, by the names Linux, Windows and the common VPNs use, case
+/// ignored: Linux's `lo` and `tailscale0`, Windows' "Loopback Pseudo-Interface 1" and
+/// "Tailscale" (Windows names an adapter for people, so a VPN that names its adapter after
+/// itself is found; a WireGuard tunnel named by its user is not).
 pub fn interface_kind(name: &str) -> InterfaceKind {
-    if name == "lo" {
+    let name = name.to_ascii_lowercase();
+    if name == "lo" || name.starts_with("loopback") {
         InterfaceKind::Loopback
-    } else if ["tailscale", "tun", "tap", "wg", "ppp", "zt", "ipsec", "nordlynx", "proton", "mullvad"]
+    } else if ["tailscale", "tun", "tap", "wg", "ppp", "zt", "zerotier", "ipsec", "nordlynx", "proton", "mullvad"]
         .iter()
         .any(|p| name.starts_with(p))
     {
@@ -222,5 +226,22 @@ mod tests {
         assert!(home_admits(Origin::Lan) && !home_admits(Origin::Vpn));
         assert!(remote_admits(Origin::Vpn, false) && !remote_admits(Origin::Internet, false));
         assert!(is_this_host(ip("192.168.1.20"), &i));
+    }
+
+    #[test]
+    fn windows_adapters_by_their_names() {
+        assert_eq!(interface_kind("Tailscale"), InterfaceKind::Tunnel);
+        assert_eq!(interface_kind("ZeroTier One [8056c2e21c000001]"), InterfaceKind::Tunnel);
+        assert_eq!(interface_kind("Loopback Pseudo-Interface 1"), InterfaceKind::Loopback);
+        assert_eq!(interface_kind("Wi-Fi"), InterfaceKind::Lan);
+        assert_eq!(interface_kind("Ethernet 2"), InterfaceKind::Lan);
+        // A device on the tailnet reaching the remote door through Windows' Tailscale adapter.
+        let i = Interfaces {
+            addresses: vec![
+                LocalAddress { interface: "Wi-Fi".into(), ip: ip("192.168.1.20"), prefix: 24 },
+                LocalAddress { interface: "Tailscale".into(), ip: ip("100.64.0.7"), prefix: 32 },
+            ],
+        };
+        assert_eq!(classify(ip("100.101.102.103"), ip("100.64.0.7"), &i), Origin::Vpn);
     }
 }

@@ -243,3 +243,11 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   Virtual Desktop is then not a stop).
 - Remote Access through Tailscale needs Tailscale on the PC (not installed yet); the remote
   door listens on 7455, both IPv4 and IPv6 since the dual-stack fix.
+- Tailscale on Windows did not work: interfaces are told apart by Linux's names, case and
+  all, and Windows' adapter is "Tailscale", so it counted as a LAN: no Tailscale address was
+  offered, and a tailnet connection was classified as from the internet and refused at the
+  remote door. Fixed (case ignored, Windows' loopback, Hyper-V switches as bridges). Linux's
+  names are lower case, so the Linux host never had this. Also, the PC's Remote Access was
+  off (`remote_access = false`): the remote door listens only while it is on or a pairing
+  window is open. Still missing on Windows: the default route (no /proc/net/route), so the
+  router's public address for the internet switch.
