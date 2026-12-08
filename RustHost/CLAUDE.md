@@ -12,7 +12,8 @@ docs/linux-host-plan.md, docs/windows-host-plan.md, `Scripts/steps.sh list`.
 - No upstream file is changed; only this directory and new files in `docs/`, so upstream merges
   stay clean.
 - Platform code stays behind the traits in core (docs/windows-host-plan.md §3.1); `cfg(target_os)`
-  only in the platform crates. A version difference is detected at run time, in one place.
+  only in the platform crates, and in core's `os` module for where the standard library itself
+  differs. A version difference is detected at run time, in one place.
 
 ## Every change passes
 
@@ -23,6 +24,7 @@ cargo test
 cargo doc --no-deps                                 # no warnings
 scripts/headless-test.sh                            # on Linux with GNOME
 scripts/container-test.sh 24.04                     # GNOME 46, when GNOME-facing code changes
+scripts/windows-check.sh                            # core, media and Windows code for Windows
 ```
 
 ## Never

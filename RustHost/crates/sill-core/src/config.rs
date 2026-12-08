@@ -145,7 +145,7 @@ impl Config {
     /// Saves `config.toml`.
     pub fn save(&self, store: &Store) -> Result<()> {
         let text = format!("# sill-linux settings (RustHost/README.md)\n{}", toml::to_string_pretty(self)?);
-        store.write_secret("config.toml", text.as_bytes())
+        store.write_private("config.toml", text.as_bytes())
     }
 
     /// Whether the remote door takes internet connections: the switch, while Remote Access is on.
@@ -164,11 +164,10 @@ impl Config {
         if !configured.is_empty() {
             return configured;
         }
-        std::fs::read_to_string("/proc/sys/kernel/hostname")
+        crate::os::host_name()
             .map(|h| sill_protocol::text::label(&h, 63))
-            .ok()
             .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "Linux".into())
+            .unwrap_or_else(|| crate::os::SYSTEM_NAME.into())
     }
 }
 

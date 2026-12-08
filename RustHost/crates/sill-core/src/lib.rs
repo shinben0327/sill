@@ -33,6 +33,7 @@
 //! | [`fit`] | WindowSizer, WindowRestore | a streamed window sized to the device's panel, then put back |
 //! | [`thumbnails`] | WindowCatalog's thumbnails | when each window's thumbnail is due, its size, JPEG |
 //! | [`ui`] | the pairing window | the pairing QR code as terminal text and SVG |
+//! | [`os`] | — | where the standard library differs between systems (the one `cfg` in core) |
 //! | [`menu`] | Sill.app's menu | what a platform's menu shows ([`menu::Status`]) and its items' actions |
 //! | [`video`] | ScreenCaptureKit's output | what a running capture reports; where a window's frame is in its picture |
 
@@ -52,6 +53,7 @@ pub mod keys;
 pub mod lock;
 pub mod menu;
 pub mod origin;
+pub mod os;
 pub mod pairing;
 pub mod pointer;
 pub mod quality;

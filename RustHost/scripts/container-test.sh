@@ -36,16 +36,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3-gi gir1.2-gtk-4.0 \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH
+ARG RUST_VERSION
 RUN curl -sSf https://sh.rustup.rs | CARGO_HOME=/usr/local/cargo sh -s -- -y --profile minimal \
+      --default-toolchain "$RUST_VERSION" \
       --component clippy,rustfmt --no-modify-path \
     && chmod -R a+rX /usr/local/rustup /usr/local/cargo
 DOCKERFILE
 )
-revision=$(printf '%s' "$dockerfile" | sha256sum | cut -c1-12)
+# Rust as on this machine, so both lint alike.
+rust_version=$(rustc --version | cut -d' ' -f2)
+revision=$(printf '%s %s' "$dockerfile" "$rust_version" | sha256sum | cut -c1-12)
 image="sill-rusthost-test:$release-$revision"
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   echo "building $image (once)…" >&2
-  printf '%s\n' "$dockerfile" | docker build --build-arg RELEASE="$release" -t "$image" -
+  printf '%s\n' "$dockerfile" | docker build --build-arg RELEASE="$release" --build-arg RUST_VERSION="$rust_version" -t "$image" -
 fi
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/sill-container/cargo-$release"

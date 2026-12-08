@@ -15,7 +15,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context as _, Result};
@@ -58,10 +57,21 @@ impl PairedDevice {
     }
 }
 
+/// Seals secrets at rest beyond the file's permissions: DPAPI on Windows, bound to the user's
+/// login. None on Linux, where mode 0600 in a 0700 directory keeps them (as the Mac's keychain
+/// item is the user's).
+pub trait Sealer: Send + Sync + std::fmt::Debug {
+    /// `plain`, sealed.
+    fn seal(&self, plain: &[u8]) -> Result<Vec<u8>>;
+    /// What [`Sealer::seal`] sealed.
+    fn unseal(&self, sealed: &[u8]) -> Result<Vec<u8>>;
+}
+
 /// The state directory and the files in it.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    sealer: Option<std::sync::Arc<dyn Sealer>>,
 }
 
 impl Store {
@@ -78,9 +88,16 @@ impl Store {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Store> {
         let dir = dir.into();
         fs::create_dir_all(&dir).with_context(|| format!("making {}", dir.display()))?;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("restricting {}", dir.display()))?;
-        Ok(Store { dir })
+        crate::os::make_private_dir(&dir).with_context(|| format!("restricting {}", dir.display()))?;
+        Ok(Store { dir, sealer: None })
+    }
+
+    /// The store, sealing its secrets with `sealer` (each platform's; files written before stay
+    /// as they are until rewritten, so a platform seals from its first run).
+    #[must_use]
+    pub fn with_sealer(mut self, sealer: std::sync::Arc<dyn Sealer>) -> Store {
+        self.sealer = Some(sealer);
+        self
     }
 
     /// The directory.
@@ -96,7 +113,7 @@ impl Store {
     /// The host's identity, made and saved on first use.
     pub fn identity(&self) -> Result<Identity> {
         let path = self.path("identity.key");
-        match fs::read(&path) {
+        match self.read_secret("identity.key") {
             Ok(der) => Identity::from_pkcs8_der(&der).with_context(|| {
                 format!("{} is not a P-256 PKCS#8 key; move it away to make a new identity", path.display())
             }),
@@ -114,7 +131,7 @@ impl Store {
     /// matches the Bonjour `r` tag with it.
     pub fn recognition_key(&self) -> Result<[u8; 32]> {
         let path = self.path("recognition.key");
-        match fs::read(&path) {
+        match self.read_secret("recognition.key") {
             Ok(bytes) => match <[u8; 32]>::try_from(bytes.as_slice()) {
                 Ok(key) => Ok(key),
                 Err(_) => bail!("{} is not 32 bytes; move it away to make a new one", path.display()),
@@ -131,7 +148,7 @@ impl Store {
     /// The paired devices; none when the file does not exist yet.
     pub fn paired_devices(&self) -> Result<Vec<PairedDevice>> {
         let path = self.path("devices.json");
-        match fs::read(&path) {
+        match self.read_secret("devices.json") {
             Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
@@ -145,15 +162,29 @@ impl Store {
         self.write_secret("devices.json", &json)
     }
 
-    /// Writes `name` atomically with mode 0600.
+    /// Reads secret `name`, unsealed.
+    fn read_secret(&self, name: &str) -> std::io::Result<Vec<u8>> {
+        let bytes = fs::read(self.path(name))?;
+        match &self.sealer {
+            Some(sealer) => sealer.unseal(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+            None => Ok(bytes),
+        }
+    }
+
+    /// Writes secret `name`: sealed when the store has a [`Sealer`], private and atomic.
     pub fn write_secret(&self, name: &str, bytes: &[u8]) -> Result<()> {
+        match &self.sealer {
+            Some(sealer) => self.write_private(name, &sealer.seal(bytes)?),
+            None => self.write_private(name, bytes),
+        }
+    }
+
+    /// Writes `name` atomically, private to this user (mode 0600 on Unix).
+    pub fn write_private(&self, name: &str, bytes: &[u8]) -> Result<()> {
         let final_path = self.path(name);
         let temp_path = self.path(&format!(".{name}.tmp"));
         let _ = fs::remove_file(&temp_path);
-        let mut file: File = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let mut file: File = crate::os::private_file(OpenOptions::new().write(true).create_new(true))
             .open(&temp_path)
             .with_context(|| format!("creating {}", temp_path.display()))?;
         file.write_all(bytes)?;
@@ -168,8 +199,40 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// A stand-in for DPAPI: flips every bit, and refuses what it did not seal.
+    #[derive(Debug)]
+    struct Flip;
+
+    impl Sealer for Flip {
+        fn seal(&self, plain: &[u8]) -> Result<Vec<u8>> {
+            Ok([b"F".as_slice(), &plain.iter().map(|b| !b).collect::<Vec<_>>()].concat())
+        }
+        fn unseal(&self, sealed: &[u8]) -> Result<Vec<u8>> {
+            let rest = sealed.strip_prefix(b"F").context("not sealed")?;
+            Ok(rest.iter().map(|b| !b).collect())
+        }
+    }
+
+    #[test]
+    fn a_sealer_seals_the_secrets_and_not_the_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("state")).unwrap().with_sealer(std::sync::Arc::new(Flip));
+        let identity = store.identity().unwrap();
+        let key = store.recognition_key().unwrap();
+        assert_eq!(fs::read(store.path("recognition.key")).unwrap(), Flip.seal(&key).unwrap(), "sealed on disk");
+        assert_eq!(store.identity().unwrap().fingerprint(), identity.fingerprint(), "read back unsealed");
+        assert_eq!(store.recognition_key().unwrap(), key);
+        crate::config::Config::default().save(&store).unwrap();
+        let text = fs::read_to_string(store.path("config.toml")).unwrap();
+        assert!(text.starts_with('#'), "settings stay plain text to edit: {text}");
+        // A store without the sealer cannot read what one sealed.
+        assert!(Store::open(store.dir()).unwrap().recognition_key().is_err());
+    }
+
+    #[cfg(unix)] // the modes are Unix's
     #[test]
     fn identity_and_keys_persist_with_tight_modes() {
+        use std::os::unix::fs::PermissionsExt as _;
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("state")).unwrap();
         let a = store.identity().unwrap();

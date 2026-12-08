@@ -346,9 +346,6 @@ pub fn watch(changed: tokio::sync::mpsc::Sender<()>) {
 
 // MARK: MagicDNS
 
-/// Where tailscaled listens for its local API on Linux.
-pub const TAILSCALED_SOCKET: &str = "/run/tailscale/tailscaled.sock";
-
 /// This machine's MagicDNS name and Tailscale addresses, from tailscaled's status JSON: only
 /// while MagicDNS is on in the tailnet.
 pub fn tailscale_name(status: &serde_json::Value) -> Option<(String, Vec<IpAddr>)> {
@@ -375,7 +372,7 @@ pub fn http_ok_body(answer: &[u8]) -> Option<&[u8]> {
 /// tailscaled's status, through its local API socket.
 async fn tailscale_status() -> Option<serde_json::Value> {
     let ask = async {
-        let mut socket = tokio::net::UnixStream::connect(TAILSCALED_SOCKET).await.ok()?;
+        let mut socket = crate::os::tailscale_local_api().await?;
         socket
             .write_all(b"GET /localapi/v0/status?peers=false HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n")
             .await

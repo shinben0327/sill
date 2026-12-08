@@ -104,7 +104,7 @@ fn tune(tcp: &TcpStream) {
     let sock = socket2::SockRef::from(tcp);
     let _ = sock.set_tcp_keepalive(&keepalive);
     // The Mac's connectionDropTime: unacknowledged data for 15 s ends the connection.
-    let _ = sock.set_tcp_user_timeout(Some(Duration::from_secs(15)));
+    crate::os::set_give_up_time(&sock, Duration::from_secs(15));
 }
 
 async fn admit(host: &Arc<Host>, tcp: TcpStream, peer: SocketAddr, door: Door) -> Result<Admitted> {

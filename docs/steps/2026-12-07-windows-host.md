@@ -72,3 +72,17 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   machine's own GNOME 50.1 and in the 24.04 container, the loopback input tests pass in both
   containers, and the user's real session works. Not a pause and not a missing stream consumer
   (both tried). Left open; it does not affect the host.
+
+### 2026-12-08 — phase 4 begins: core builds for Windows
+- `RustHost/scripts/windows-check.sh`: `cargo check` and clippy for `x86_64-pc-windows-gnu` in a
+  Docker container with MinGW-w64 (nothing installed here), GStreamer's -sys crates told the
+  libraries' names instead of asking pkg-config. Without `sound`: the FDK AAC library does not
+  compile with MinGW; MSVC builds it on Windows. Both container scripts now take this machine's
+  Rust version (1.91), so they lint as here.
+- Core was Unix-only in four places, now in one module, `sill_core::os`, the only `cfg` in core:
+  the store's 0700/0600 modes, Linux's `TCP_USER_TIMEOUT` (the Mac's 15 s drop time; keepalive
+  alone elsewhere), tailscaled's local API (its Unix socket, or its named pipe on Windows), and
+  the machine's name (`/proc` or `COMPUTERNAME`).
+- `store::Sealer`: secrets (identity, recognition key, paired devices) are sealed at rest when a
+  platform gives one (DPAPI on Windows); settings stay plain text. Linux gives none.
+- `sill-protocol`, `sill-core` and `sill-media` pass check and clippy for Windows.
