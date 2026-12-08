@@ -43,6 +43,25 @@ pub fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     }
 }
 
+/// A listening socket on `address` and `port` (any free one for 0). On `::` it takes IPv4 too:
+/// Linux's sockets do by default, Windows' do not (IPV6_V6ONLY is on there, so a host bound to
+/// `::` was reachable only over IPv6), so dual stack is asked for explicitly. As tokio's own
+/// `bind`, the address is reusable at once after a restart on Unix (never on Windows, where that
+/// would let another program take the port).
+pub fn listen(address: std::net::IpAddr, port: u16) -> io::Result<tokio::net::TcpListener> {
+    let at = std::net::SocketAddr::new(address, port);
+    let socket = socket2::Socket::new(socket2::Domain::for_address(at), socket2::Type::STREAM, None)?;
+    if at.is_ipv6() {
+        socket.set_only_v6(false)?;
+    }
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&at.into())?;
+    socket.listen(1024)?;
+    tokio::net::TcpListener::from_std(socket.into())
+}
+
 /// Ends a connection whose sent data goes unacknowledged for `after`, where the system can.
 pub fn set_give_up_time(socket: &socket2::SockRef<'_>, after: Duration) {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -99,5 +118,23 @@ pub async fn tailscale_local_api() -> Option<Box<dyn Duplex>> {
     #[cfg(not(any(unix, windows)))]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    // Listening on every address makes Windows Firewall ask about each new test binary.
+    #[cfg_attr(windows, ignore = "asks Windows Firewall; run with --ignored to check")]
+    async fn listening_on_every_address_takes_ipv4_and_ipv6() {
+        let listener = listen(std::net::Ipv6Addr::UNSPECIFIED.into(), 0).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for to in ["127.0.0.1", "::1"] {
+            let dial = tokio::net::TcpStream::connect((to, port));
+            let (dialed, accepted) = tokio::join!(dial, listener.accept());
+            assert!(dialed.is_ok() && accepted.is_ok(), "{to}");
+        }
     }
 }

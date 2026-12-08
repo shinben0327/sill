@@ -24,7 +24,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sill_protocol::messages::goodbye_reason;
-use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -208,7 +207,7 @@ impl RemoteTask {
             }
         }
         if wanted && self.door.is_none() && self.retry_at.is_none_or(|t| Instant::now() >= t) {
-            self.listen(config.remote_port).await;
+            self.listen(config.remote_port);
         }
         if !wanted {
             self.retry_at = None;
@@ -239,8 +238,8 @@ impl RemoteTask {
     }
 
     /// Opens the door on `port` (any free one for 0).
-    async fn listen(&mut self, port: u16) {
-        match TcpListener::bind((self.bind.0, port)).await {
+    fn listen(&mut self, port: u16) {
+        match crate::os::listen(self.bind.0, port) {
             Ok(listener) => {
                 let bound = listener.local_addr().map_or(port, |a| a.port());
                 let paired = self.host.devices().len();

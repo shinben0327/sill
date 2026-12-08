@@ -226,3 +226,13 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   and `run --pair` with the iPhone (W1), input on the Desktop (W2), opening an app and streaming
   a window to the device (W3), the tray, clipboard, Send Audio on the device, locking, Launch at
   Login (W4).
+
+### 2026-12-08 — first try with the iPhone
+- "Nothing answered at <the PC's address>": the doors bound `::`, which on Windows is IPv6 only
+  (IPV6_V6ONLY is on by default there, off on Linux). `os::listen` asks for dual stack; fixed.
+- Also found: the PC's Wi-Fi profile was Public, and Windows Firewall's rule (the user allowed
+  Private only, as the setup says) blocks the host there; the Wi-Fi must be Private (the
+  user's change, in Settings). Bonjour discovery is blocked on Public too.
+- A core test that listens on `::` made Windows Firewall ask about the test binary; it is
+  ignored on Windows by default now.
+- The pairing window shows Sill's app icon (it had Windows' blank one); the tray's glyph stays.

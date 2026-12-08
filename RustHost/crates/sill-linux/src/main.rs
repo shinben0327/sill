@@ -30,7 +30,6 @@ use sill_linux::gnome_screen::GnomeScreen;
 use sill_linux::{control, notify, shell};
 use sill_media::sound::{AudioSource, GstSound};
 use sill_protocol::identity::base64url;
-use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 #[derive(Parser)]
@@ -300,7 +299,8 @@ async fn run(store: Store, args: RunArgs) -> Result<()> {
     );
     tokio::spawn(notify::run(Arc::clone(&host), !args.no_notify));
 
-    let home = TcpListener::bind(("::", args.port)).await.context("binding the home door")?;
+    let home =
+        sill_core::os::listen(std::net::Ipv6Addr::UNSPECIFIED.into(), args.port).context("binding the home door")?;
     let home_port = home.local_addr()?.port();
     tracing::info!(
         "home door on port {home_port}{}",

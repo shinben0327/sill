@@ -39,7 +39,6 @@ mod windows_main {
     use sill_windows::clipboard::WindowsBoard;
     use sill_windows::desktop::WindowsDesktop;
     use sill_windows::discovery::Advertisement;
-    use tokio::net::TcpListener;
     use tokio::sync::mpsc;
 
     #[derive(Parser)]
@@ -460,7 +459,8 @@ mod windows_main {
             }
         });
 
-        let home = TcpListener::bind(("::", args.port)).await.context("binding the home door")?;
+        let home = sill_core::os::listen(std::net::Ipv6Addr::UNSPECIFIED.into(), args.port)
+            .context("binding the home door")?;
         let home_port = home.local_addr()?.port();
         tracing::info!(
             "home door on port {home_port}{}",
