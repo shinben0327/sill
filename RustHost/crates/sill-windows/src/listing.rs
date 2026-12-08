@@ -4,7 +4,9 @@
 //!
 //! A window is listed when the taskbar would show it: visible, titled, not a child, not owned
 //! and not a tool window (unless it asks for a taskbar button), and not cloaked, except by the
-//! shell for being on another virtual desktop (listed, not on screen). Positions are physical
+//! shell for being on another virtual desktop (listed, not on screen). The shell cloaks other
+//! windows too (a suspended packaged app's frame, its content window, the touch keyboard's host):
+//! those belong to no virtual desktop, so they are not listed. Positions are physical
 //! pixels from Windows (this process is per-monitor DPI aware) and logical pixels for core: the
 //! window's monitor's DPI over 96 is its scale.
 //!
@@ -33,6 +35,18 @@ pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
 /// `DWM_CLOAKED_SHELL`: cloaked by the shell, as windows on another virtual desktop are.
 pub const DWM_CLOAKED_SHELL: u32 = 0x2;
 
+/// Which virtual desktop a window is on (`IVirtualDesktopManager`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VirtualDesktop {
+    /// This one (or not asked: only a cloaked window's is).
+    #[default]
+    This,
+    /// Another one.
+    Other,
+    /// None (the desktop's ID is null): a window the shell keeps out of sight.
+    None,
+}
+
 /// What Windows says about one top-level window.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // what Windows answers: one flag per question
@@ -51,6 +65,8 @@ pub struct WindowFacts {
     pub owned: bool,
     /// `DWMWA_CLOAKED`: 0, or why it is cloaked.
     pub cloaked: u32,
+    /// Its virtual desktop (asked only of a window the shell cloaks).
+    pub desktop: VirtualDesktop,
     /// `IsIconic`.
     pub minimized: bool,
     /// `IsZoomed`.
@@ -84,7 +100,7 @@ impl WindowFacts {
             && (!self.owned || app_window)
             && (self.ex_style & WS_EX_TOOLWINDOW == 0 || app_window)
             && self.ex_style & WS_EX_NOACTIVATE == 0
-            && (self.cloaked == 0 || self.cloaked == DWM_CLOAKED_SHELL)
+            && (self.cloaked == 0 || (self.cloaked == DWM_CLOAKED_SHELL && self.desktop == VirtualDesktop::Other))
     }
 
     /// Pixels per logical pixel.
@@ -201,13 +217,28 @@ pub struct AppIndex {
 }
 
 impl AppIndex {
-    /// The index of `entries`; the first of several apps that start the same program names it.
+    /// The index of `entries`. Of several apps that start the same program (Windows PowerShell,
+    /// and a prompt that runs it with arguments), the plainest names it: one whose name holds the
+    /// program's, the shortest such, else the first.
     pub fn new(entries: &[AppEntry]) -> AppIndex {
         let mut index = AppIndex::default();
+        let plainness = |name: &str, program: &str| {
+            let holds = name.to_lowercase().contains(&program_name(program).to_lowercase());
+            (!holds, name.chars().count())
+        };
         for e in entries {
             index.names.entry(e.id.clone()).or_insert_with(|| e.name.clone());
             if let Some(target) = &e.target {
-                index.by_program.entry(target.to_lowercase()).or_insert_with(|| (e.id.clone(), e.name.clone()));
+                let candidate = (e.id.clone(), e.name.clone());
+                index
+                    .by_program
+                    .entry(target.to_lowercase())
+                    .and_modify(|held| {
+                        if plainness(&e.name, target) < plainness(&held.1, target) {
+                            held.clone_from(&candidate);
+                        }
+                    })
+                    .or_insert(candidate);
             }
         }
         index
@@ -236,6 +267,26 @@ pub fn program_name(path: &str) -> String {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     let mut chars = stem.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// A window and its frame (`window` around `seen`, physical pixels) as `PrintWindow` draws them
+/// for a window at `window_dpi` on a monitor at `monitor_dpi`: a program that is not DPI aware
+/// is drawn at its own, unscaled size, in the bitmap's top left.
+pub fn as_drawn(window: PixelRect, seen: PixelRect, window_dpi: u32, monitor_dpi: u32) -> (PixelRect, PixelRect) {
+    if window_dpi == 0 || monitor_dpi == 0 || window_dpi == monitor_dpi {
+        return (window, seen);
+    }
+    let k = f64::from(window_dpi) / f64::from(monitor_dpi);
+    #[allow(clippy::cast_possible_truncation)] // a screen's pixels
+    let at = |v: i32| (f64::from(v) * k).round() as i32;
+    let drawn = PixelRect { x: window.x, y: window.y, width: at(window.width), height: at(window.height) };
+    let frame = PixelRect {
+        x: window.x + at(seen.x - window.x),
+        y: window.y + at(seen.y - window.y),
+        width: at(seen.width),
+        height: at(seen.height),
+    };
+    (drawn, frame)
 }
 
 /// The part of a window's picture (`width` pixels wide, of `window`) inside `seen`.
@@ -295,8 +346,18 @@ mod tests {
         w.owned = true;
         w.ex_style = WS_EX_TOOLWINDOW | WS_EX_APPWINDOW;
         assert!(w.listed(), "asks for a taskbar button");
+        not(|w| w.cloaked = DWM_CLOAKED_SHELL, "cloaked by the shell on this desktop");
+        not(
+            |w| {
+                w.cloaked = DWM_CLOAKED_SHELL;
+                w.desktop = VirtualDesktop::None;
+            },
+            "cloaked by the shell on no desktop (a suspended app's frame, the touch keyboard's host)",
+        );
+
         let mut w = editor();
         w.cloaked = DWM_CLOAKED_SHELL;
+        w.desktop = VirtualDesktop::Other;
         assert!(w.listed(), "on another virtual desktop");
         assert!(!w.desktop_window(&AppIndex::default()).on_screen);
     }
@@ -410,5 +471,16 @@ mod tests {
         assert_eq!((w, h), (2, 2));
         assert_eq!(out.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [1, 2, 5, 6]);
         assert!(crop(&data[..20], 4, window, seen).is_none(), "too short");
+    }
+
+    #[test]
+    fn a_program_that_is_not_dpi_aware_is_drawn_at_its_own_size() {
+        // 1328×890 on a 150 % monitor, 11 px of invisible border at the left: drawn at 96 DPI.
+        let window = PixelRect { x: 450, y: 300, width: 1350, height: 900 };
+        let seen = PixelRect { x: 461, y: 300, width: 1328, height: 889 };
+        let (w, f) = as_drawn(window, seen, 96, 144);
+        assert_eq!((w.width, w.height), (900, 600));
+        assert_eq!(f, PixelRect { x: 457, y: 300, width: 885, height: 593 });
+        assert_eq!(as_drawn(window, seen, 144, 144), (window, seen), "a DPI-aware window as it is");
     }
 }

@@ -24,16 +24,20 @@ use windows::Win32::Graphics::Gdi::{
     ReleaseDC, SelectObject, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToBSTR};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForMonitor, GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
@@ -43,7 +47,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::keys::PixelRect;
-use crate::listing::{placement, AppIndex, WindowFacts};
+use crate::listing::{placement, AppIndex, VirtualDesktop, WindowFacts, DWM_CLOAKED_SHELL};
 use crate::win::{self, rect, Com};
 
 /// Makes this process per-monitor DPI aware, so every position Windows gives and takes is in
@@ -141,6 +145,32 @@ impl Desktop for WindowsDesktop {
     }
 }
 
+/// The DPI of the monitor that holds most of a window: what its logical pixels are measured by.
+/// Not `GetDpiForWindow`, which answers 96 for a program that is not DPI aware (an old WinForms
+/// app), whose window Windows still scales to the monitor's DPI; positions here are physical.
+fn monitor_dpi(h: HWND) -> u32 {
+    let (mut dpi, mut unused) = (96u32, 96u32);
+    // SAFETY: a window handle (a stale one gives the nearest monitor) and locals that outlive the
+    // call.
+    unsafe {
+        let _ = GetDpiForMonitor(
+            MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
+            MDT_EFFECTIVE_DPI,
+            &raw mut dpi,
+            &raw mut unused,
+        );
+    }
+    dpi
+}
+
+/// The listed windows now, front to back, their apps looked up (for `sill-windows windows` and
+/// `check-video`; the host's list comes through [`Desktop::watch`]).
+pub fn list() -> Vec<DesktopWindow> {
+    let _com = Com::join();
+    let index = crate::apps::scan(false).map(|scan| AppIndex::new(&scan.entries)).unwrap_or_default();
+    windows(&index)
+}
+
 /// A window's frame as seen (physical pixels) and its monitor's DPI; `None` once it is gone.
 pub fn frame_of(key: u64) -> Option<(PixelRect, u32)> {
     let h = win::window(key);
@@ -154,7 +184,7 @@ pub fn frame_of(key: u64) -> Option<(PixelRect, u32)> {
         if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size).is_err() {
             GetWindowRect(h, &raw mut r).ok()?;
         }
-        Some((rect(r), GetDpiForWindow(h)))
+        Some((rect(r), monitor_dpi(h)))
     }
 }
 
@@ -166,12 +196,18 @@ fn windows(apps: &AppIndex) -> Vec<DesktopWindow> {
     let _ = unsafe { EnumWindows(Some(push), LPARAM(std::ptr::from_mut(&mut handles) as isize)) };
     // SAFETY: no preconditions.
     let ours = unsafe { GetCurrentProcessId() };
+    // SAFETY: COM is joined on this thread (the callers'); the manager is released when dropped.
+    let desktops: Option<IVirtualDesktopManager> =
+        unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok();
     handles
         .into_iter()
         .filter_map(|h| {
             let mut facts = facts(h, ours);
+            if facts.cloaked == DWM_CLOAKED_SHELL {
+                facts.desktop = desktops.as_ref().map_or(VirtualDesktop::Other, |m| virtual_desktop(m, h));
+            }
             facts.listed().then(|| {
-                facts.app_user_model_id = app_user_model_id(h);
+                facts.app_user_model_id = app_user_model_id(h).or_else(|| process_app_user_model_id(h));
                 facts.desktop_window(apps)
             })
         })
@@ -228,7 +264,7 @@ fn facts(h: HWND, our_process: u32) -> WindowFacts {
         if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &raw mut monitor).as_bool() {
             f.monitor = rect(monitor.rcMonitor);
         }
-        f.dpi = GetDpiForWindow(h);
+        f.dpi = monitor_dpi(h);
         let mut process = 0u32;
         GetWindowThreadProcessId(h, Some(&raw mut process));
         f.ours = process == our_process;
@@ -249,6 +285,42 @@ fn program(process: u32) -> Option<String> {
         let _ = CloseHandle(handle);
         read.ok()?;
         Some(String::from_utf16_lossy(&path[..usize::try_from(len).ok()?]))
+    }
+}
+
+/// Which virtual desktop a window is on; a null desktop ID is none (a window the shell cloaks for
+/// itself, never shown).
+fn virtual_desktop(manager: &IVirtualDesktopManager, h: HWND) -> VirtualDesktop {
+    // SAFETY: a window handle (a stale one makes the calls fail) and COM joined on this thread.
+    unsafe {
+        match manager.GetWindowDesktopId(h) {
+            Ok(id) if id == windows::core::GUID::zeroed() => VirtualDesktop::None,
+            Err(_) => VirtualDesktop::None,
+            Ok(_) => match manager.IsWindowOnCurrentVirtualDesktop(h) {
+                Ok(on) if !on.as_bool() => VirtualDesktop::Other,
+                _ => VirtualDesktop::This,
+            },
+        }
+    }
+}
+
+/// The AppUserModelID of a window's process when it is a packaged app (Windows Terminal sets
+/// none on its window, but its package gives `Microsoft.WindowsTerminal_…!App`).
+fn process_app_user_model_id(h: HWND) -> Option<String> {
+    let mut process = 0u32;
+    // SAFETY: a window handle and a local out-pointer; the process handle is closed below; the
+    // buffer and its length outlive the call, which writes at most `len` units (the NUL included).
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&raw mut process));
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        let mut id = [0u16; 256];
+        let mut len = u32::try_from(id.len()).unwrap_or(0);
+        let read = GetApplicationUserModelId(handle, &raw mut len, Some(PWSTR(id.as_mut_ptr())));
+        let _ = CloseHandle(handle);
+        if read.is_err() {
+            return None; // APPMODEL_ERROR_NO_APPLICATION: not packaged
+        }
+        Some(win::until_nul(&id)).filter(|id| !id.is_empty())
     }
 }
 
@@ -294,7 +366,7 @@ fn act(h: HWND, action: WindowAction) -> Result<bool> {
                     } else {
                         window
                     };
-                let scale = f64::from(GetDpiForWindow(h).max(1)) / 96.0;
+                let scale = f64::from(monitor_dpi(h).max(1)) / 96.0;
                 let to: PixelRect = placement(frame, scale, window, seen);
                 SetWindowPos(h, None, to.x, to.y, to.width, to.height, SWP_NOZORDER | SWP_NOACTIVATE)?;
             }
@@ -345,7 +417,8 @@ fn thumbnail(h: HWND, to: (u32, u32)) -> Option<Vec<u8>> {
         let _ = DeleteObject(HGDIOBJ(bitmap.0));
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
-        (f.window, f.frame, picture?)
+        let (window, seen) = crate::listing::as_drawn(f.window, f.frame, GetDpiForWindow(h), f.dpi);
+        (window, seen, picture?)
     };
     let (width, _, data) = picture;
     let crop = crate::listing::crop(&data, width, window, seen)?;

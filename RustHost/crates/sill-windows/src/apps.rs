@@ -36,7 +36,7 @@ pub struct Scan {
 }
 
 /// The folder's entries, and the PNG icons of those worth listing when `icons`. Runs on a thread
-/// in COM ([`crate::win::Com`]).
+/// in COM (`win::Com`).
 pub fn scan(icons: bool) -> Result<Scan> {
     // SAFETY: COM is joined on this thread (the caller's duty, stated above); the folder's ID is a
     // constant; the returned interfaces are reference counted by the windows crate.
