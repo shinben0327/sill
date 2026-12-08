@@ -22,6 +22,7 @@ cargo clippy --all-targets -- -D warnings          # pedantic; and again with --
 cargo test
 cargo doc --no-deps                                 # no warnings
 scripts/headless-test.sh                            # on Linux with GNOME
+scripts/container-test.sh 24.04                     # GNOME 46, when GNOME-facing code changes
 ```
 
 ## Never

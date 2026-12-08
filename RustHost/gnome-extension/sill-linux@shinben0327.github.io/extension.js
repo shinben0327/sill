@@ -19,6 +19,7 @@
 // RustHost/gnome-extension/README.md describes the interface; RustHost/crates/sill-linux/src/shell.rs
 // is its client.
 
+import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -141,6 +142,26 @@ const INTERFACE = `
   </interface>
 </node>`;
 
+// GNOME versions differ in a few calls; each is found by what the running Mutter has, here only
+// (checked against Mutter 46, GNOME 46 on Ubuntu 24.04, and Mutter 50):
+// - Older Mutter has `get_maximized()` (flags) where newer has `is_maximized()`, and
+//   `maximize(flags)` and `unmaximize(flags)` where newer takes no flags.
+// - Older Mutter has the cursor tracker from `Meta.CursorTracker.get_for_display()`, newer from
+//   the backend.
+// - Older Mutter has Clutter's backend (and so Cogl's context) from `Clutter`, newer from the
+//   stage's context.
+const compat = {
+    isMaximized: win => (win.is_maximized
+        ? win.is_maximized()
+        : win.get_maximized() === Meta.MaximizeFlags.BOTH),
+    maximize: win => (win.is_maximized ? win.maximize() : win.maximize(Meta.MaximizeFlags.BOTH)),
+    unmaximize: win => (win.is_maximized ? win.unmaximize() : win.unmaximize(Meta.MaximizeFlags.BOTH)),
+    cursorTracker: () => (global.backend.get_cursor_tracker
+        ? global.backend.get_cursor_tracker()
+        : Meta.CursorTracker.get_for_display(global.display)),
+    coglContext: () => (global.stage.context?.get_backend() ?? Clutter.get_default_backend()).get_cogl_context(),
+};
+
 /** Whether a window belongs in the list: an application's own window a person would pick. */
 function listed(win) {
     if (win.is_override_redirect() || win.is_skip_taskbar())
@@ -175,7 +196,7 @@ function describe(win) {
         focused: v('b', win.has_focus()),
         minimized: v('b', win.minimized),
         fullscreen: v('b', win.is_fullscreen()),
-        maximized: v('b', win.is_maximized()),
+        maximized: v('b', compat.isMaximized(win)),
         x: v('i', rect.x),
         y: v('i', rect.y),
         width: v('i', rect.width),
@@ -214,7 +235,7 @@ function scaledFrame(win, width, height) {
     const s1 = s0 + frame.width / buffer.width;
     const t1 = t0 + frame.height / buffer.height;
 
-    const context = global.stage.context.get_backend().get_cogl_context();
+    const context = compat.coglContext();
     const target = Cogl.Texture2D.new_with_size(context, width, height);
     const framebuffer = Cogl.Offscreen.new_with_texture(target);
     framebuffer.allocate();
@@ -391,15 +412,15 @@ class WindowService {
     }
 
     SetMaximized(id, on) {
-        return this._with(id, win => (on ? win.maximize() : win.unmaximize()));
+        return this._with(id, win => (on ? compat.maximize(win) : compat.unmaximize(win)));
     }
 
     MoveResize(id, x, y, width, height) {
         return this._with(id, win => {
             if (win.is_fullscreen())
                 win.unmake_fullscreen();
-            if (win.is_maximized())
-                win.unmaximize();
+            if (compat.isMaximized(win))
+                compat.unmaximize(win);
             // Kept on its monitor: moved left and up as far as its new size needs.
             const area = win.get_work_area_current_monitor();
             const left = Math.max(area.x, Math.min(x, area.x + area.width - width));
@@ -438,13 +459,13 @@ class WindowService {
     }
 
     Pointer() {
-        const [point] = global.backend.get_cursor_tracker().get_pointer();
+        const [point] = compat.cursorTracker().get_pointer();
         return [point.x, point.y];
     }
 
     CursorSpriteAsync(_params, invocation) {
         const none = () => invocation.return_value(new GLib.Variant('(aydddd)', [[], 0, 0, 0, 0]));
-        const tracker = global.backend.get_cursor_tracker();
+        const tracker = compat.cursorTracker();
         const sprite = tracker.get_pointer_visible() ? tracker.get_sprite() : null;
         if (!sprite) {
             none();
@@ -495,7 +516,7 @@ class WindowService {
 
     /** Listens to the cursor tracker while someone watches the pointer, and only then. */
     _track() {
-        const tracker = global.backend.get_cursor_tracker();
+        const tracker = compat.cursorTracker();
         const wanted = this._pointerWatchers.size > 0;
         if (wanted && !this._trackerSignals) {
             this._trackerSignals = [

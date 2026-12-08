@@ -2,7 +2,7 @@
   "uuid": "sill-linux@shinben0327.github.io",
   "name": "Sill Linux host",
   "description": "Lets the Sill Linux host (sill-linux) list this desktop's windows, focus, close, minimize, resize and launch apps, follow the pointer and open the overview for gestures, so the Sill app on an iPhone or iPad can stream single windows; and the host's icon and menu in the top bar.",
-  "shell-version": ["48", "49", "50"],
+  "shell-version": ["46", "47", "48", "49", "50"],
   "url": "https://github.com/shinben0327/sill",
   "version-name": "4"
 }

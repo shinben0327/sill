@@ -51,15 +51,28 @@ trap 'kill $(jobs -p) 2>/dev/null; wait 2>/dev/null; rm -rf "$work"' EXIT
 display=sill-headless-$$
 gnome-shell --headless --wayland --no-x11 --virtual-monitor 1280x800 --wayland-display="$display" \
   >"$work/shell.log" 2>&1 &
+shell=$!
 # Ready once Mutter's screen cast answers and its Wayland socket is there (it comes later).
 for _ in $(seq 1 200); do
   [[ -S "$XDG_RUNTIME_DIR/$display" ]] &&
     gdbus introspect --session -d org.gnome.Mutter.ScreenCast -o /org/gnome/Mutter/ScreenCast >/dev/null 2>&1 && break
   sleep 0.1
 done
+if [[ ! -S "$XDG_RUNTIME_DIR/$display" ]] || ! kill -0 "$shell" 2>/dev/null; then
+  echo "the headless GNOME Shell did not come up; its log ends:" >&2
+  tail -n 40 "$work/shell.log" >&2
+  exit 1
+fi
 export WAYLAND_DISPLAY=$display
+# GNOME 46 opens the overview when it starts, over every window; the tests begin at the desktop,
+# as later GNOME starts headless. Asked through our extension, once it is on the bus.
+for _ in $(seq 1 50); do
+  gdbus call --session -d io.github.shinben0327.SillLinux.Shell -o /io/github/shinben0327/SillLinux/Shell \
+    -m io.github.shinben0327.SillLinux.Shell1.Gesture swipeDown >/dev/null 2>&1 && break
+  sleep 0.1
+done
 
-export SILL_TEST_PROBE_LOG="$work/probe.log"
+export SILL_TEST_PROBE_LOG="$work/probe.log" SILL_TEST_SHELL_LOG="$work/shell.log"
 # No IBus on the bare bus: GTK's own input method (what GTK falls back to) handles Unicode entry.
 GTK_IM_MODULE=gtk-im-context-simple GTK_A11Y=none python3 "$here/input-probe.py" 60 >"$SILL_TEST_PROBE_LOG" 2>"$work/probe.err" &
 for _ in $(seq 1 100); do grep -q '^READY' "$SILL_TEST_PROBE_LOG" 2>/dev/null && break; sleep 0.1; done

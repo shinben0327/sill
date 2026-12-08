@@ -49,3 +49,26 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   (README updated). The user's installed binary was not touched.
 - Not yet: `cargo check --target x86_64-pc-windows-gnu` for core (the target and a MinGW C
   compiler for aws-lc-sys are phase 4's first step).
+
+### 2026-12-08 — phase 3, other Ubuntu releases in containers
+- `RustHost/scripts/container-test.sh 24.04|26.04 [CMD…|shell]`: a Docker image of that Ubuntu
+  release with its GNOME Shell, Mutter, PipeWire, GStreamer and rustup's Rust; builds, runs
+  `cargo test`, then `scripts/headless-test.sh` inside, as the user, with output in
+  `target/container-<release>/` and crates cached in `~/.cache/sill-container/`. GNOME Shell 46
+  needs a system bus to start (it asks logind), so the container runs an empty stand-in.
+- GNOME 46 (Ubuntu 24.04) now works, all desktop tests green there. What it needed, all in the
+  extension, found at run time in one `compat` object: `get_maximized()` and `maximize(flags)`
+  where newer Mutter has `is_maximized()` and `maximize()`; the cursor tracker from
+  `Meta.CursorTracker.get_for_display()`; Cogl's context from `Clutter.get_default_backend()`.
+  `metadata.json` lists 46 to 50. (`is_maximized()` is likely missing on GNOME 48 too, which the
+  extension claimed before; now it works either way.)
+- The harness: GNOME 46 opens the overview at start, over the windows, so `headless-test.sh`
+  closes it through the extension first (and the gesture test starts from the desktop either
+  way); it shows the shell's log when the shell dies, and exports `SILL_TEST_SHELL_LOG`. The
+  fractional-scale test asks Mutter which scales it offers and skips when 4/3 is not among them
+  (46's virtual monitor offers 1, 2…; 50's has 4/3).
+- Known: in the 26.04 container (GNOME 50.1, same as this machine) the pointer test moves the
+  pointer to (0, 400) or (320, 0) instead of (320, 400), every time; the same test passes on this
+  machine's own GNOME 50.1 and in the 24.04 container, the loopback input tests pass in both
+  containers, and the user's real session works. Not a pause and not a missing stream consumer
+  (both tried). Left open; it does not affect the host.

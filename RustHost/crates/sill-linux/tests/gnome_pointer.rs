@@ -75,6 +75,10 @@ async fn the_pointer_and_gestures_through_the_extension() {
             did
         }
     };
+    // GNOME 46 shows the overview when the shell starts (later ones not when headless): begin from
+    // the desktop either way.
+    let start = gesture("swipeDown").await;
+    assert!(start == "closes the overview" || start.starts_with("nothing: "), "{start}");
     assert_eq!(gesture("swipeUp").await, "the overview");
     assert_eq!(gesture("swipeUp").await, "nothing: the overview is open");
     assert_eq!(gesture("swipeDown").await, "closes the overview");

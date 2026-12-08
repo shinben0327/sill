@@ -1005,7 +1005,10 @@ async fn gnome_windows(probe: std::path::PathBuf) {
 }
 
 /// Sets the headless shell's one monitor to `scale` (GNOME's 133 % is 1.3333333730697632).
-fn apply_monitor_scale(scale: &str) {
+/// Sets the monitor's scale to the one Mutter offers for its mode nearest `wanted`, within 0.01,
+/// and returns it; `None`, changing nothing, when it offers none that near (each Mutter lists its
+/// own: 46 leaves 4/3 out for 1280×800, 50 has it).
+fn apply_monitor_scale(wanted: f64) -> Option<f64> {
     let call = |method: &str, args: &[&str]| {
         let out = std::process::Command::new("gdbus")
             .args(["call", "--session", "-d", "org.gnome.Mutter.DisplayConfig", "-o"])
@@ -1020,24 +1023,32 @@ fn apply_monitor_scale(scale: &str) {
     let state = call("GetCurrentState", &[]);
     let serial = state.trim_start_matches("(uint32 ").split(',').next().unwrap().to_owned();
     let quoted: Vec<&str> = state.split('\'').collect();
-    let (connector, mode) = (quoted[1], quoted.iter().find(|q| q.contains('@')).unwrap());
+    let (connector, mode) = (quoted[1], *quoted.iter().find(|q| q.contains('@')).unwrap());
+    // The mode's tuple: ('1280x800@60.000', 1280, 800, 60.0, 1.0, [1.0, 1.25, …], {…}).
+    let after = &state[state.find(&format!("'{mode}'")).unwrap()..];
+    let list = &after[after.find('[').unwrap() + 1..after.find(']').unwrap()];
+    let scale = list
+        .split(',')
+        .filter_map(|v| v.trim().parse::<f64>().ok())
+        .min_by(|a, b| (a - wanted).abs().total_cmp(&(b - wanted).abs()))
+        .filter(|s| (s - wanted).abs() < 0.01)?;
     let config = format!("[(0, 0, {scale}, 0, true, [('{connector}', '{mode}', @a{{sv}} {{}})])]");
     call("ApplyMonitorsConfig", &[&serial, "1", &config, "@a{sv} {}"]);
+    Some(scale)
 }
 
 /// The monitor at a scale until dropped, then at 1 again, for the tests after.
 struct MonitorScale;
 
 impl MonitorScale {
-    fn set(scale: &str) -> MonitorScale {
-        apply_monitor_scale(scale);
-        MonitorScale
+    fn set(wanted: f64) -> Option<MonitorScale> {
+        apply_monitor_scale(wanted).map(|_| MonitorScale)
     }
 }
 
 impl Drop for MonitorScale {
     fn drop(&mut self) {
-        apply_monitor_scale("1.0");
+        apply_monitor_scale(1.0);
     }
 }
 
@@ -1052,7 +1063,10 @@ async fn a_window_streams_whole_at_a_fractional_scale() {
         .with_env_filter("sill_core=debug,sill_linux=debug,sill_media=debug")
         .with_test_writer()
         .try_init();
-    let scale = MonitorScale::set("1.3333333730697632");
+    let Some(scale) = MonitorScale::set(4.0 / 3.0) else {
+        eprintln!("skipped: this Mutter offers no 133 % for the headless monitor");
+        return;
+    };
     let done = tokio::time::timeout(Duration::from_secs(30), fractional_window(probe.into())).await;
     drop(scale);
     done.expect("done within 30 s");

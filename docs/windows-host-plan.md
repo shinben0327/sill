@@ -184,7 +184,9 @@ Before the reboot, on Linux (each a commit, all checks green, Linux behaviour un
 2. Split the workspace (§3): `sill-core`, `sill-media`, `sill-linux`; the platform seam (§3.1).
    Every Linux test passes unchanged. Done 2026-12-08.
 3. `scripts/container-test.sh`: Ubuntu 24.04 and 26.04 images; fix what GNOME 46 needs
-   (`sill_linux::compat`, the extension's `shell-version`).
+   (`sill_linux::compat`, the extension's `shell-version`). Done 2026-12-08: every difference
+   found was in the extension (its `compat` object), none in the Rust code, so no
+   `sill_linux::compat` yet.
 4. `sill-windows` crate: the platform pieces that need no capture (discovery, store with DPAPI,
    windows list, input, clipboard, lock, tray, autostart, firewall rules), type-checked for
    Windows here; their pure parts (HID → scan codes, coordinates, window filters) tested here.

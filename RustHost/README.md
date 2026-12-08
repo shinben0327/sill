@@ -92,8 +92,9 @@ packagers (it expects the binary in `~/.cargo/bin`).
 
 ## Requirements
 
-- GNOME 48 to 50 on Wayland (Mutter's ScreenCast and RemoteDesktop D-Bus APIs), PipeWire and
-  Avahi. Developed on Ubuntu 26.04 with GNOME 50; other desktops are not supported.
+- GNOME 46 to 50 on Wayland (Mutter's ScreenCast and RemoteDesktop D-Bus APIs), PipeWire and
+  Avahi. Developed on Ubuntu 26.04 with GNOME 50, tested on Ubuntu 24.04's GNOME 46 in a
+  container (`scripts/container-test.sh`); other desktops are not supported.
 - Rust 1.85 or newer, a C compiler, `pkg-config` and the GStreamer development files (the TLS
   library, aws-lc-rs, builds C code; on some platforms it also wants `cmake`).
 - GStreamer 1.24+ with `pipewiresrc` and an HEVC encoder: `nvh265enc` on NVIDIA or `vah265enc`
@@ -143,6 +144,7 @@ sill-linux apps --icons /tmp/icons           # the apps devices see in "All apps
 SILL_LINUX_ENCODER=x265 sill-linux check-video   # force an encoder: nvenc, vaapi or x265
 cargo test -- --ignored                      # the whole path through a session (needs GNOME)
 scripts/headless-test.sh                     # the same, plus input, in a private headless GNOME Shell
+scripts/container-test.sh 24.04              # build and every test on another Ubuntu, in Docker
 ```
 
 `scripts/headless-test.sh` starts `gnome-shell --headless` with a 1280×800 virtual monitor on a
@@ -150,6 +152,11 @@ private session bus, opens a GTK window that logs what reaches it (`scripts/inpu
 runs the `--ignored` tests against it, with this checkout's GNOME Shell extension installed in
 its private settings: nothing shows on your screen, your mouse and keyboard are not touched, and
 your own extensions and settings are left alone.
+
+`scripts/container-test.sh 24.04|26.04` does the build, `cargo test` and the headless tests in a
+Docker container of that Ubuntu release, with its own GNOME Shell, Mutter, PipeWire and
+GStreamer: how GNOME versions other than this machine's are tested. The image is built on first
+use (a few minutes); output goes to `target/container-<release>/`.
 
 ## Configuration
 
