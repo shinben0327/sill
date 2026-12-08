@@ -68,6 +68,8 @@ impl AacEld {
 pub enum AudioSource {
     /// PipeWire's (or PulseAudio's) monitor of the default output: `pulsesrc`.
     DefaultOutputMonitor,
+    /// Windows' default output, looped back through WASAPI: `wasapi2src`.
+    WindowsLoopback,
 }
 
 /// The sound of an [`AudioSource`], encoded: the platform's [`SoundSource`].
@@ -130,6 +132,10 @@ impl Sound {
                 .property("latency-time", 10_667i64)
                 .property("buffer-time", 42_667i64)
                 .property("client-name", "Sill")
+                .build()?,
+            AudioSource::WindowsLoopback => gst::ElementFactory::make("wasapi2src")
+                .property("loopback", true)
+                .property("low-latency", true)
                 .build()?,
         };
         let convert = gst::ElementFactory::make("audioconvert").build()?;

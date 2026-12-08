@@ -23,6 +23,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(windows)'.dependencies]
+sill-media = { path = "../sill-media", optional = true }
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -51,6 +52,14 @@ windows = { version = "0.101", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[features]
+default = ["capture"]
+# The screen through GStreamer (sill-media): needs GStreamer's MSVC runtime and development
+# packages (docs/windows-setup.md). Without it the host runs with no picture.
+capture = ["dep:sill-media"]
+# Send Audio: AAC-ELD by the FDK AAC library (its own license; RustHost/README.md, "Sound").
+sound = ["capture", "sill-media?/sound"]
 
 [dev-dependencies]
 tempfile = "3"

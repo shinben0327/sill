@@ -192,7 +192,8 @@ Before the reboot, on Linux (each a commit, all checks green, Linux behaviour un
    Windows here; their pure parts (HID → scan codes, coordinates, window filters) tested here. Done
    2026-12-08 but for firewall rules: Windows asks on the first listen (docs/windows-setup.md),
    and a rule made without asking needs administrator rights, so it waits for the installer (W6).
-5. The Windows pipeline in `sill-media` (the source element and encoders by name), type-checked.
+5. The Windows pipeline in `sill-media` (the source element and encoders by name), type-checked. Done
+   2026-12-08, with the Windows `Screen` and Send Audio's WASAPI loopback.
 6. `docs/windows-setup.md`: the Windows machine's setup (winget: Git, Rust, Visual Studio Build
    Tools, GStreamer runtime and development packages), and the first-boot checklist. Written
    2026-12-08, before phases 4 and 5 were finished, so W1 can be tried at the first reboot.

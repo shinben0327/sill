@@ -167,7 +167,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 }
 
 fn facts() -> Facts {
-    Facts { sound_available: false, launch_at_login: crate::autostart::enabled() }
+    Facts { sound_available: cfg!(feature = "sound"), launch_at_login: crate::autostart::enabled() }
 }
 
 fn module() -> Option<HINSTANCE> {

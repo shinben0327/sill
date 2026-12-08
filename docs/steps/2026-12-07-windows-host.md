@@ -158,3 +158,26 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
 - Firewall rules wait for the installer (W6): Windows asks on the first listen, and a rule made
   without asking needs administrator rights. Phase 4 is otherwise done; next is phase 5, the
   capture pipeline in `sill-media` and a Windows `Screen`.
+
+### 2026-12-08 — phase 5: the picture and sound on Windows
+- `sill-media`: a pipeline's source is a `video::Source`: a PipeWire node (GNOME, as before) or a
+  monitor or window through `d3d11screencapturesrc` (DXGI duplication for a monitor,
+  Windows.Graphics.Capture for a window, the cursor drawn in, no yellow border). The texture
+  stays on the GPU: `d3d11convert` makes NV12 (scaled for Standard or a window's size) for
+  `nvd3d11h265enc`, `qsvh265enc`, `amfh265enc` or `mfh265enc`, picked in that order
+  (`SILL_WINDOWS_ENCODER` picks one); x265 gets it downloaded. GNOME's encoders and their order
+  are unchanged. The Windows encoders' settings (CBR, no B-frames, no lookahead, the fastest
+  preset for Prioritize Speed) are set only where the element has the property, since names
+  differ between GStreamer releases. Sound: `AudioSource::WindowsLoopback` (`wasapi2src`).
+- `monitors` (pure, tested): Windows' monitors as core's displays (`\\.\DISPLAY1` is the
+  connector, "Display 1" the name; the area in logical pixels at the monitor's own scale), which
+  monitor a Desktop stop names, which one holds most of a window.
+- `screen` (`WindowsScreen`): the Desktop (a monitor, input in its pixels), a window (input in
+  its frame's logical pixels, placed on where the frame is now, looked at four times a second),
+  the lock placeholder; the Virtual Desktop says it needs the virtual display driver (W5).
+- `sill-windows` features: `capture` (default; needs GStreamer, docs/windows-setup.md) and
+  `sound`. Without GStreamer, `--no-default-features` builds a host with no picture.
+- To check on Windows first: whether Windows.Graphics.Capture's picture of a window includes
+  the invisible resize borders (then it needs the frame offset cut off, as GNOME's crop does),
+  which encoder properties each element really has (debug log: "has no property"), and the
+  caps `d3d11screencapturesrc` offers at 120 fps.

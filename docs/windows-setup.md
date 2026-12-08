@@ -24,12 +24,20 @@ rustup default stable-x86_64-pc-windows-msvc
 If a build ever asks for NASM or CMake (the TLS library's C code can): `winget install --id
 NASM.NASM -e` and `winget install --id Kitware.CMake -e`.
 
-From phase W2 on (the screen, sound) the host also needs GStreamer, which phase W1 does not:
-the **MSVC 64-bit runtime and development** installers from
-https://gstreamer.freedesktop.org/download/ (complete install), then `pkg-config` for Rust's
-GStreamer crates: `winget install --id bloodrock.pkg-config-lite -e`, with
-`PKG_CONFIG_PATH` set to `C:\Program Files\gstreamer\1.0\msvc_x86_64\lib\pkgconfig` and
-`C:\Program Files\gstreamer\1.0\msvc_x86_64\bin` added to `PATH`.
+The screen and sound go through GStreamer: install its **MSVC 64-bit runtime and development**
+packages from https://gstreamer.freedesktop.org/download/ (choose "Complete" in each installer),
+then, in a new PowerShell:
+
+```powershell
+winget install --id bloodrock.pkg-config-lite -e   # unless GStreamer's bin folder has pkg-config.exe
+$gst = "C:\Program Files\gstreamer\1.0\msvc_x86_64"   # or wherever the installers put it
+[Environment]::SetEnvironmentVariable("PKG_CONFIG_PATH", "$gst\lib\pkgconfig", "User")
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$gst\bin", "User")
+```
+
+Open a new terminal again; `pkg-config --modversion gstreamer-1.0` should print a version.
+Without GStreamer the host still builds and runs with no picture:
+`cargo build --release -p sill-windows --no-default-features`.
 
 ## 2. The code
 
@@ -41,19 +49,26 @@ cd RustHost
 cargo build --release -p sill-windows
 ```
 
-## 3. First run (phase W1: pairing, sessions, Bonjour)
+## 3. First run
 
 ```powershell
 cargo run --release -p sill-windows -- run --pair
+# with Send Audio (the FDK AAC library, built from source by MSVC):
+cargo run --release -p sill-windows --features sound -- run --pair
 ```
+
+The log's first lines say which video encoder it found (NVIDIA, Intel Quick Sync, AMD, Media
+Foundation, or x265 in software); `$env:SILL_WINDOWS_ENCODER="mf"` (or `nvenc`, `qsv`, `amf`,
+`x265`) picks one.
 
 - Windows Defender Firewall asks whether `sill-windows` may use the network the first time it
   listens: allow it on **private** networks (home Wi-Fi), not public ones.
 - The terminal shows a pairing code and a QR code. In Sill on the iPhone, the PC should appear
   under its computer name; pick it and type the code (or scan the QR code).
-- What W1 should show: the PC is found, pairing succeeds, the device connects and stays
-  connected. There is no picture yet (the screen comes in W2), so the stream itself stays empty.
-- Already there without a picture: the device's window bar lists the PC's windows with
+- What should work: the PC is found, pairing succeeds, the device connects and stays
+  connected; the Desktop shows the primary monitor (another monitor through the Desktop's
+  stops), and taps, drags, scrolling and typing land where aimed; a window streams alone;
+  the device's window bar lists the PC's windows with
   thumbnails, "All apps" lists the Start menu's apps with their icons and opens one, and text
   copied on either side reaches the other (once the device subscribes, as with the Mac).
 - Sill's icon sits in the notification area (perhaps under the ^ overflow arrow; drag it out
@@ -74,7 +89,11 @@ If something fails, the log in the terminal says what; `$env:RUST_LOG="debug"` b
 | W2 | The Desktop on the iPhone; tap, drag, scroll, type | picture follows the screen, input lands where aimed |
 | W3 | Windows and apps in Sill; stream one window; open an app | the list matches, a window is sized to the device and put back |
 | W4 | Tray menu, clipboard both ways, Send Audio, lock the PC, Launch at Login | each as on the Mac and Linux hosts |
-| W5 | The Virtual Desktop (needs the Virtual Display Driver) | a monitor appears at the device's size, goes when stopped |
+| W5 | The Virtual Desktop (needs the Virtual Display Driver; not built yet) | a monitor appears at the device's size, goes when stopped |
+
+All of W1–W4 is in the build and can be tried at once; none of it has run on Windows before,
+so expect fixes. For each that fails, the terminal's lines around it (with
+`$env:RUST_LOG="debug"`) are what Claude needs.
 
 ## 5. Working with Claude on Windows
 

@@ -1648,6 +1648,7 @@ dependencies = [
  "anyhow",
  "clap",
  "sill-core",
+ "sill-media",
  "sill-protocol",
  "tempfile",
  "tokio",

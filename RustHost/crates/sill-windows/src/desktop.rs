@@ -141,6 +141,23 @@ impl Desktop for WindowsDesktop {
     }
 }
 
+/// A window's frame as seen (physical pixels) and its monitor's DPI; `None` once it is gone.
+pub fn frame_of(key: u64) -> Option<(PixelRect, u32)> {
+    let h = win::window(key);
+    // SAFETY: a window handle (checked first) and locals of the right size.
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        let size = u32::try_from(std::mem::size_of::<RECT>()).ok()?;
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size).is_err() {
+            GetWindowRect(h, &raw mut r).ok()?;
+        }
+        Some((rect(r), GetDpiForWindow(h)))
+    }
+}
+
 /// The listed windows, front to back.
 fn windows(apps: &AppIndex) -> Vec<DesktopWindow> {
     let mut handles: Vec<HWND> = Vec::new();

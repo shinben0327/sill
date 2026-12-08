@@ -182,7 +182,8 @@ impl Screen for GnomeScreen {
                 scale_to,
                 prioritize_speed: ran.prioritize_speed,
             };
-            let pipeline = match Pipeline::start(session.node_id, encoder, settings, events) {
+            let pipeline = match Pipeline::start(capture::Source::PipeWire(session.node_id), encoder, settings, events)
+            {
                 Ok(p) => p,
                 Err(e) => {
                     session.stop().await;

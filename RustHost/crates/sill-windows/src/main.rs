@@ -142,6 +142,19 @@ mod windows_main {
         })
     }
 
+    /// The screen: Direct3D 11 capture through GStreamer, or none (a build without `capture`, or
+    /// GStreamer without an encoder), when the host still lists windows and pairs.
+    fn screen() -> Arc<dyn sill_core::screen::Screen> {
+        #[cfg(feature = "capture")]
+        match sill_windows::screen::WindowsScreen::new() {
+            Ok(screen) => return Arc::new(screen),
+            Err(e) => tracing::warn!("no picture: {e:#}"),
+        }
+        #[cfg(not(feature = "capture"))]
+        tracing::warn!("no picture: this build has no capture (built without the `capture` feature)");
+        Arc::new(NoScreen)
+    }
+
     async fn run(store: Store, args: RunArgs) -> Result<()> {
         let host = Host::load(store)?;
         let config = host.config();
@@ -153,11 +166,13 @@ mod windows_main {
         );
 
         let (events_tx, events_rx) = mpsc::channel(1024);
-        // Sessions, pairing, Bonjour, the windows and apps list and the clipboard; no screen yet
-        // (phase 5 brings the capture).
         tokio::spawn(sill_windows::lock::run(Arc::clone(&host), events_tx.clone()));
-        let coordinator = Coordinator::new(Arc::clone(&host), Arc::new(WindowsDesktop::new()), Arc::new(NoScreen))
+        let coordinator = Coordinator::new(Arc::clone(&host), Arc::new(WindowsDesktop::new()), screen())
             .with_clipboard(Arc::new(WindowsBoard));
+        #[cfg(feature = "sound")]
+        let coordinator = coordinator.with_sound(Arc::new(sill_media::sound::GstSound {
+            source: sill_media::sound::AudioSource::WindowsLoopback,
+        }));
         let coordinator = tokio::spawn(coordinator.run(events_rx));
         let tray = if args.no_tray {
             None
