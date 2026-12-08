@@ -112,7 +112,7 @@ impl Wheel {
 }
 
 /// A rectangle in physical pixels on the virtual desktop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PixelRect {
     /// Left.
     pub x: i32,

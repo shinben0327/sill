@@ -53,6 +53,9 @@ cargo run --release -p sill-windows -- run --pair
   under its computer name; pick it and type the code (or scan the QR code).
 - What W1 should show: the PC is found, pairing succeeds, the device connects and stays
   connected. There is no picture yet (the screen comes in W2), so the stream itself stays empty.
+- Already there without a picture: the device's window bar lists the PC's windows with
+  thumbnails, "All apps" lists the Start menu's apps with their icons and opens one, and text
+  copied on either side reaches the other (once the device subscribes, as with the Mac).
 - `sill-windows info` prints the name, Mac ID, key and where its files are
   (`%APPDATA%\Sill`); `sill-windows devices` lists paired devices.
 

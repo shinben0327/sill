@@ -112,3 +112,29 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   try W1 whatever else is done by then.
 - `sill-windows` no longer depends on `sill-media` until the capture pipeline uses it (phase 5),
   so W1 builds without GStreamer.
+
+### 2026-12-08 — phase 4: windows, apps and the clipboard on Windows
+- `listing` (pure, tested here): which top-level windows are listed (what the taskbar shows:
+  visible, titled, unowned or asking for a button, not a tool window, not cloaked except for
+  another virtual desktop, which is listed off screen), their logical size at the monitor's DPI,
+  the invisible resize borders as the frame offset and kept outside the frame when placing,
+  where a minimized window comes back, full screen (no caption, covering the monitor). Apps are
+  named by the "All apps" folder's IDs (`shell:AppsFolder`, packaged and desktop apps alike); a
+  window finds its app by the AppUserModelID it sets, else by its program through the folder's
+  shortcut targets (known-folder GUIDs expanded), so a launched app's window is found as on GNOME.
+  Uninstallers, documents, links and help files are not listed.
+- `desktop` (`WindowsDesktop`): `EnumWindows` every 500 ms, sent when changed; activate (joins the
+  foreground thread's input for the moment, as Windows allows), close (`WM_CLOSE`), minimize,
+  maximize, place (`SetWindowPos`); full screen is maximize (Windows has none of its own);
+  thumbnails through `PrintWindow` (`PW_RENDERFULLCONTENT`), cut to the frame. The process is
+  per-monitor DPI aware from the start, so positions are physical pixels everywhere.
+- `apps`: the folder's entries with names, targets and 64 px icons (`IShellItemImageFactory`);
+  opening one with `ShellExecuteExW` (`shell:AppsFolder\<ID>`, or the program's path).
+- `clipboard` (`WindowsBoard`): a message-only window on its own thread listens for changes and
+  sets text (`CF_UNICODETEXT`); its own changes are not sent back (the clipboard's sequence
+  number), nor are ones a password manager marks `ExcludeClipboardContentFromMonitorProcessing`.
+- Core: `apps::png_from_bgra` and `thumbnails::jpeg_from_bgra` (Windows' bitmaps to the icons and
+  thumbnails devices take), tested here.
+- `sill-windows run` now gives core this desktop and clipboard (still no screen). All of it is
+  type-checked and linted for Windows; none has run on Windows yet. Next: the tray menu, firewall
+  rules, then the capture pipeline (phase 5).

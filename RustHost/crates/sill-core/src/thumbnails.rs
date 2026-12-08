@@ -92,6 +92,27 @@ pub fn jpeg_from_png(png: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A window's picture as Windows gives it (rows top first, BGRA, `width`×`height`) as the JPEG
+/// devices take, scaled to `to` (from [`fit`]). Alpha is dropped: a window's picture is opaque.
+pub fn jpeg_from_bgra(width: u32, height: u32, bgra: &[u8], to: (u32, u32)) -> Option<Vec<u8>> {
+    let size = tiny_skia::IntSize::from_wh(width, height)?;
+    if bgra.len() != usize::try_from(u64::from(width) * u64::from(height) * 4).ok()? {
+        return None;
+    }
+    let rgba: Vec<u8> = bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let image = tiny_skia::Pixmap::from_vec(rgba, size)?;
+    let mut out = tiny_skia::Pixmap::new(to.0, to.1)?;
+    #[allow(clippy::cast_precision_loss)] // picture sizes
+    let (sx, sy) = (to.0 as f32 / width as f32, to.1 as f32 / height as f32);
+    let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+    out.draw_pixmap(0, 0, image.as_ref(), &paint, tiny_skia::Transform::from_scale(sx, sy), None);
+    let (w, h) = (u16::try_from(to.0).ok()?, u16::try_from(to.1).ok()?);
+    let rgb: Vec<u8> = out.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, QUALITY).encode(&rgb, w, h, jpeg_encoder::ColorType::Rgb).ok()?;
+    Some(jpeg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +158,18 @@ mod tests {
         let jpeg = jpeg_from_png(&pixmap.encode_png().unwrap()).unwrap();
         assert_eq!(&jpeg[..2], [0xFF, 0xD8], "a JPEG");
         assert!(jpeg_from_png(b"not a png").is_none());
+    }
+
+    #[test]
+    fn a_windows_picture_becomes_a_jpeg_of_the_fitted_size() {
+        let bgra = [30u8, 30, 200, 255].repeat(400 * 250);
+        let jpeg = jpeg_from_bgra(400, 250, &bgra, fit(400, 250)).unwrap();
+        assert_eq!(&jpeg[..2], [0xFF, 0xD8], "a JPEG");
+        // The frame header (SOF0) holds the height then the width.
+        let sof = jpeg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+        let (h, w) =
+            (u16::from_be_bytes([jpeg[sof + 5], jpeg[sof + 6]]), u16::from_be_bytes([jpeg[sof + 7], jpeg[sof + 8]]));
+        assert_eq!((u32::from(w), u32::from(h)), fit(400, 250));
+        assert!(jpeg_from_bgra(400, 250, &bgra[4..], (10, 10)).is_none(), "too few bytes");
     }
 }

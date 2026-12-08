@@ -4,27 +4,40 @@
 //! | Module | Mac host counterpart | What |
 //! |---|---|---|
 //! | [`keys`] | InputInjector's key and button tables | evdev codes → scan codes, buttons, wheel units, coordinates (pure) |
+//! | [`listing`] | WindowCatalog's filters | which windows are listed, their apps' IDs, placing a frame (pure) |
 //! | [`lock`] | SessionLock | this session's lock and console state from Remote Desktop Services |
 //! | `input` | InputInjector | `SendInput` |
 //! | `dpapi` | KeychainIdentityStore | the store's secrets sealed with DPAPI |
 //! | `discovery` | NWListener.Service | Bonjour through `DnsServiceRegister` |
 //! | `autostart` | LoginItem | Launch at Login: the `Run` key |
+//! | `desktop` | WindowCatalog, WindowSizer | the windows: listed, acted on, thumbnails |
+//! | `apps` | InstalledApps | the Start menu's apps and icons; opening one |
+//! | `clipboard` | ClipboardSync | the clipboard's text, both ways |
 //!
 //! The modules in code font are Windows' alone; the others build and are tested anywhere.
 
 #![warn(clippy::undocumented_unsafe_blocks)]
 
 pub mod keys;
+pub mod listing;
 pub mod lock;
 
 #[cfg(windows)]
+pub mod apps;
+#[cfg(windows)]
 pub mod autostart;
+#[cfg(windows)]
+pub mod clipboard;
+#[cfg(windows)]
+pub mod desktop;
 #[cfg(windows)]
 pub mod discovery;
 #[cfg(windows)]
 pub mod dpapi;
 #[cfg(windows)]
 pub mod input;
+#[cfg(windows)]
+mod win;
 
 /// The state directory: `%APPDATA%\Sill`.
 pub fn default_dir() -> anyhow::Result<std::path::PathBuf> {

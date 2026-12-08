@@ -27,12 +27,13 @@ mod windows_main {
     use anyhow::{Context as _, Result};
     use clap::{Parser, Subcommand};
     use sill_core::coordinator::Coordinator;
-    use sill_core::desktop::NoDesktop;
     use sill_core::host::{Door, Host};
     use sill_core::screen::NoScreen;
     use sill_core::store::Store;
     use sill_core::{advertise, door};
     use sill_protocol::identity::base64url;
+    use sill_windows::clipboard::WindowsBoard;
+    use sill_windows::desktop::WindowsDesktop;
     use sill_windows::discovery::Advertisement;
     use tokio::net::TcpListener;
     use tokio::sync::mpsc;
@@ -82,6 +83,7 @@ mod windows_main {
     }
 
     pub fn main() -> Result<()> {
+        sill_windows::desktop::be_dpi_aware();
         let cli = Cli::parse();
         tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -148,10 +150,12 @@ mod windows_main {
         );
 
         let (events_tx, events_rx) = mpsc::channel(1024);
-        // Phase W1: sessions, pairing and Bonjour, with nothing to show yet.
+        // Sessions, pairing, Bonjour, the windows and apps list and the clipboard; no screen yet
+        // (phase 5 brings the capture).
         tokio::spawn(sill_windows::lock::run(Arc::clone(&host), events_tx.clone()));
-        let coordinator =
-            tokio::spawn(Coordinator::new(Arc::clone(&host), Arc::new(NoDesktop), Arc::new(NoScreen)).run(events_rx));
+        let coordinator = Coordinator::new(Arc::clone(&host), Arc::new(WindowsDesktop::new()), Arc::new(NoScreen))
+            .with_clipboard(Arc::new(WindowsBoard));
+        let coordinator = tokio::spawn(coordinator.run(events_rx));
         let printer = Arc::clone(&host);
         tokio::spawn(async move {
             let mut events = printer.subscribe();
