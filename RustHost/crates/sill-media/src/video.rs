@@ -6,7 +6,8 @@
 //! GNOME:   pipewiresrc (Mutter's node) → [size caps] → [videocrop: a window's frame]
 //!     → queue (1, leaky) → [videoscale: a window to its monitor's scale, or Standard sharpness]
 //! Windows: d3d11screencapturesrc (a monitor, or a window through Windows.Graphics.Capture)
-//!     → queue (1, leaky) → d3d11convert (NV12, [scaled], on the GPU) → [d3d11download]
+//!     → queue (1, leaky) → [d3d11compositor: a window's last frame again while it is still]
+//!     → d3d11convert (NV12, [scaled], on the GPU) → [d3d11download]
 //! both:    → HEVC encoder → h265parse
 //!     → appsink (Annex B, one access unit per buffer) → AccessUnit → the coordinator
 //! ```
@@ -17,8 +18,10 @@
 //!   no periodic keyframes (one comes when a device needs one: [`Pipeline::request_keyframe`]).
 //!   "Prioritize speed" picks each encoder's fastest preset; otherwise a slightly better one that
 //!   still adds no delay.
-//! - **Frames only on change**: Mutter sends a frame when the screen changes; the encoder sees
-//!   nothing in between. A still screen costs nothing.
+//! - **Frames only on change** on GNOME: Mutter sends a frame when the screen changes; the encoder
+//!   sees nothing in between but PipeWire's keepalive, a frame a second. On Windows DXGI repeats a
+//!   monitor's frame at the rate asked, and a window's is repeated by a compositor; a still
+//!   picture's frames are tiny.
 //! - **Never queue**: a one-buffer leaky queue in front of the encoder drops a frame rather than
 //!   delay the next, and the appsink keeps at most two.
 
@@ -186,7 +189,7 @@ impl Encoder {
                     ("preset", if speed { "p1" } else { "p3" }),
                     ("tune", "ultra-low-latency"),
                     ("rc-mode", "cbr"),
-                    ("zero-reorder-delay", "true"),
+                    ("zerolatency", "true"),
                     ("bframes", "0"),
                     ("rc-lookahead", "0"),
                     ("gop-size", "-1"),
@@ -206,7 +209,13 @@ impl Encoder {
                 ("rate-control", "cbr"),
                 ("preset", if speed { "speed" } else { "balanced" }),
             ]),
-            Encoder::MediaFoundation => set(&[("rc-mode", "cbr"), ("low-latency", "true"), ("bframes", "0")]),
+            // Media Foundation makes no B-frames in low-latency mode; its speed knob is
+            // `quality-vs-speed` (0-33 is its lowest complexity).
+            Encoder::MediaFoundation => set(&[
+                ("rc-mode", "cbr"),
+                ("low-latency", "true"),
+                ("quality-vs-speed", if speed { "0" } else { "33" }),
+            ]),
             Encoder::Nvenc | Encoder::Vaapi | Encoder::X265 => Vec::new(),
         };
         out.push(bitrate);
@@ -324,13 +333,18 @@ fn d3d11_chain(what: (&str, u64), encoder: Encoder, settings: Settings) -> Resul
     if let Some((w, h)) = settings.scale_to.or(settings.size) {
         converted = converted.field("width", i32::try_from(w)?).field("height", i32::try_from(h)?);
     }
-    let mut chain = vec![
-        src,
-        gst::ElementFactory::make("capsfilter").property("caps", captured).build()?,
-        leaky_queue()?,
-        gst::ElementFactory::make("d3d11convert").build()?,
-        gst::ElementFactory::make("capsfilter").property("caps", converted.build()).build()?,
-    ];
+    let mut chain =
+        vec![src, gst::ElementFactory::make("capsfilter").property("caps", captured.clone()).build()?, leaky_queue()?];
+    if window {
+        // Windows.Graphics.Capture sends a window's frame only when it changes, so a still window
+        // would leave a device's keyframe request unanswered (GNOME's `keepalive-time` covers
+        // this). A live compositor sends its last frame again at the rate wanted; DXGI already
+        // does that for a monitor.
+        chain.push(gst::ElementFactory::make("d3d11compositor").build()?);
+        chain.push(gst::ElementFactory::make("capsfilter").property("caps", captured).build()?);
+    }
+    chain.push(gst::ElementFactory::make("d3d11convert").build()?);
+    chain.push(gst::ElementFactory::make("capsfilter").property("caps", converted.build()).build()?);
     if !encoder.takes_d3d11() {
         chain.push(gst::ElementFactory::make("d3d11download").build()?);
         chain.push(gst::ElementFactory::make("videoconvert").build()?);
@@ -619,6 +633,7 @@ mod tests {
         assert_eq!(get(&s, "preset").as_deref(), Some("p1"));
         assert_eq!(get(&s, "bframes").as_deref(), Some("0"));
         assert_eq!(get(&s, "vbv-buffer-size").as_deref(), Some("250"), "about a frame");
+        assert_eq!(get(&s, "zerolatency").as_deref(), Some("true"), "nvd3d11h265enc's name for no reordering");
         for e in [Encoder::Qsv, Encoder::Amf, Encoder::MediaFoundation] {
             let s = e.d3d11_settings(8_000, 60, false);
             assert_eq!(get(&s, "bitrate").as_deref(), Some("8000"), "{e:?}");
