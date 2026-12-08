@@ -132,6 +132,13 @@ pub trait Screen: Send + Sync {
     fn displays(&self) -> Pin<Box<dyn Future<Output = Vec<crate::displays::Display>> + Send>> {
         Box::pin(async { Vec::new() })
     }
+
+    /// Why this screen makes no Virtual Desktop, in words for the device's Settings; `None` when
+    /// it makes one ([`Target::Virtual`]). Then the switch is offered as unavailable and the
+    /// Virtual Desktop is never a stop, as on a Mac without the feature.
+    fn virtual_desktop_unavailable(&self) -> Option<String> {
+        None
+    }
 }
 
 /// No screen: every start fails (a host without a desktop session, and tests that need none).

@@ -601,8 +601,9 @@ impl Coordinator {
             }
             _ => None,
         };
+        let virtual_unavailable = self.screen.virtual_desktop_unavailable();
         let mut settings = config.stream.to_wire();
-        settings.virtual_desktop = Some(config.virtual_desktop);
+        settings.virtual_desktop = Some(config.virtual_desktop && virtual_unavailable.is_none());
         let shown = matches!(self.active, StreamSource::Desktop {})
             && crate::displays::shown(&self.stops, self.desktop_choice.as_deref())
                 == self.stops.iter().position(|s| *s == crate::displays::Stop::Virtual).unwrap_or(usize::MAX);
@@ -617,8 +618,8 @@ impl Coordinator {
             audio_note: self.sound_source.unavailable(),
             session_paired: Some(self.host.is_paired(&client.handle.info.fingerprint)),
             virtual_desktop_state: Some(messages::VirtualDesktopState {
-                available: true,
-                note: None,
+                available: virtual_unavailable.is_none(),
+                note: virtual_unavailable,
                 shown,
                 size: None,
                 hz: None,
@@ -1731,7 +1732,8 @@ impl Coordinator {
             }
         }
         self.monitors = displays.to_vec();
-        let stops = crate::displays::stops(displays, self.host.config().virtual_desktop, &self.own_virtual);
+        let virtual_desktop = self.host.config().virtual_desktop && self.screen.virtual_desktop_unavailable().is_none();
+        let stops = crate::displays::stops(displays, virtual_desktop, &self.own_virtual);
         if stops != self.stops {
             tracing::info!(
                 "the Desktop's stops: {}",
@@ -1868,7 +1870,9 @@ impl Coordinator {
         // The Virtual Desktop's switch, from a paired device alone (the device's ledger, rule 11).
         let paired = self.clients.get(&id).is_some_and(|c| self.host.is_paired(&c.handle.info.fingerprint));
         let virtual_desktop = change.virtual_desktop.filter(|_| paired);
-        let turned_on = virtual_desktop == Some(true) && !self.host.config().virtual_desktop;
+        let turned_on = virtual_desktop == Some(true)
+            && !self.host.config().virtual_desktop
+            && self.screen.virtual_desktop_unavailable().is_none();
         if let Err(e) = self.host.update_config(|c| {
             c.stream.accept(&wanted);
             if let Some(on) = virtual_desktop {

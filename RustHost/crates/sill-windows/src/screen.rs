@@ -181,6 +181,10 @@ impl Running for StillRunning {
 }
 
 impl Screen for WindowsScreen {
+    fn virtual_desktop_unavailable(&self) -> Option<String> {
+        Some("Not available on Windows yet.".into())
+    }
+
     fn displays(&self) -> Pin<Box<dyn Future<Output = Vec<Display>> + Send>> {
         Box::pin(async { monitors().iter().map(MonitorFacts::display).collect() })
     }
