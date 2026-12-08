@@ -181,3 +181,48 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   the invisible resize borders (then it needs the frame offset cut off, as GNOME's crop does),
   which encoder properties each element really has (debug log: "has no property"), and the
   caps `d3d11screencapturesrc` offers at 120 fps.
+
+### 2026-12-08 — on Windows: the first build and what it found
+- The Windows install of the same machine: Windows 11 (build 26300), an NVIDIA laptop GPU, one
+  2560×1600 monitor at 150 %. Rust stable (MSVC) and 1.91 for the checks, VS Build Tools 2022,
+  GStreamer 1.28.9 from winget (one installer since 1.26: runtime, development files and its own
+  `pkg-config.exe`; docs/windows-setup.md updated).
+- Everything builds with MSVC on the first try, with and without `capture` and with `sound` (FDK
+  AAC compiles under MSVC). fmt, clippy (1.91, all three feature sets), and the tests of
+  protocol, core, media and the Windows crate pass on Windows.
+- New read-only checks, run here without a device and without touching the session:
+  `sill-windows windows [--thumbnails DIR]`, `apps [--icons DIR]`, `check-video [--monitor |
+  --window KEY | --placeholder] [--standard] [--speed] [--dump FILE]`, `check-sound`.
+- Works on real hardware: a monitor through DXGI into `nvd3d11h265enc` at 2560×1600, 120 fps
+  (and 1708×1068 at Standard), keyframe requests answered, the dump decodes to the right
+  picture; a window through Windows.Graphics.Capture; the lock placeholder (2 fps, the words
+  drawn); WASAPI loopback into AAC-ELD (packets of silence when nothing plays); "All apps":
+  252 apps, every one with an icon (packaged apps, PWAs, non-Latin names), in about 5.6 s;
+  window thumbnails; secrets sealed by DPAPI in `%APPDATA%\Sill`.
+- Answered: Windows.Graphics.Capture's picture of a window is its visible frame, without the
+  invisible resize borders and without the yellow border, so no crop is needed.
+- Fixed:
+  - `nvd3d11h265enc` calls no reordering `zerolatency` (not `zero-reorder-delay`, which was
+    skipped without a word); Media Foundation has no `bframes` but a `quality-vs-speed`, now set.
+  - A still window sent one frame: Windows.Graphics.Capture sends a window's frame only when it
+    changes, so a device's keyframe request would go unanswered (GNOME's `keepalive-time`
+    covers this). A `d3d11compositor` after the leaky queue sends the last frame again at the
+    rate wanted (still window: 359 frames, 86 KB in 3 s). Monitors need none: DXGI repeats.
+  - The window list showed what the taskbar does not: a suspended packaged app's frame and its
+    `CoreWindow`, and the touch keyboard's host. All three are cloaked by the shell on no
+    virtual desktop (a null desktop ID); now a shell-cloaked window is listed only when it is on
+    another virtual desktop.
+  - Windows Terminal sets no AppUserModelID on its window: a window's app now falls back to its
+    process's package (`GetApplicationUserModelId`), then its program.
+  - A program that is not DPI aware (WinForms) reported scale 1 on a 150 % monitor, as
+    `GetDpiForWindow` answers 96 for it: a window's scale is now its monitor's DPI (positions
+    here are physical). Its thumbnail filled two thirds of the picture, as `PrintWindow` draws
+    such a window at its own size: `listing::as_drawn` cuts it where it is drawn.
+  - Several Start menu shortcuts start powershell.exe (Anaconda's prompt among them): the
+    plainest names the program's windows (its name holds the program's, the shortest).
+  - The host's name was `COMPUTERNAME`, upper case; now the DNS host name as Settings shows it
+    (the `hostname` crate, in core's `os`, Windows only).
+- Not tried yet, for the user (they touch the session or need the iPhone): the firewall prompt
+  and `run --pair` with the iPhone (W1), input on the Desktop (W2), opening an app and streaming
+  a window to the device (W3), the tray, clipboard, Send Audio on the device, locking, Launch at
+  Login (W4).

@@ -24,16 +24,19 @@ rustup default stable-x86_64-pc-windows-msvc
 If a build ever asks for NASM or CMake (the TLS library's C code can): `winget install --id
 NASM.NASM -e` and `winget install --id Kitware.CMake -e`.
 
-The screen and sound go through GStreamer: install its **MSVC 64-bit runtime and development**
-packages from https://gstreamer.freedesktop.org/download/ (choose "Complete" in each installer),
-then, in a new PowerShell:
+The screen and sound go through GStreamer. Since 1.26 one installer has the runtime and the
+development files, and it brings its own `pkg-config.exe` (winget asks for administrator rights
+once):
 
 ```powershell
-winget install --id bloodrock.pkg-config-lite -e   # unless GStreamer's bin folder has pkg-config.exe
-$gst = "C:\Program Files\gstreamer\1.0\msvc_x86_64"   # or wherever the installers put it
+winget install --id gstreamerproject.gstreamer -e --override "/SILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=full /SP-"
+$gst = "C:\Program Files\gstreamer\1.0\msvc_x86_64"
 [Environment]::SetEnvironmentVariable("PKG_CONFIG_PATH", "$gst\lib\pkgconfig", "User")
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$gst\bin", "User")
 ```
+
+(Without winget: the "MSVC 64-bit" installer from https://gstreamer.freedesktop.org/download/,
+"Complete" or "full". An older release's separate runtime and development installers work too.)
 
 Open a new terminal again; `pkg-config --modversion gstreamer-1.0` should print a version.
 Without GStreamer the host still builds and runs with no picture:
@@ -80,6 +83,19 @@ Foundation, or x265 in software); `$env:SILL_WINDOWS_ENCODER="mf"` (or `nvenc`, 
 
 If something fails, the log in the terminal says what; `$env:RUST_LOG="debug"` before
 `cargo run` says more.
+
+Checks that need no device and change nothing on the screen (Claude runs these itself):
+
+```powershell
+sill-windows windows [--thumbnails DIR]       # monitors and the windows devices would see
+sill-windows apps [--icons DIR]               # "All apps", with icons
+sill-windows check-video [--monitor \\.\DISPLAY2 | --window KEY | --placeholder] [--standard] [--speed] [--dump FILE]
+sill-windows check-sound                      # with --features sound
+```
+
+`cargo build` on a newer Rust than the Linux machine's may warn that `fetch_update` is
+deprecated; the checks lint with the same Rust as Linux: `rustup toolchain install 1.91 -c
+clippy -c rustfmt`, then `cargo +1.91 clippy …` and `cargo +1.91 fmt`.
 
 ## 4. Checklist for each phase
 
