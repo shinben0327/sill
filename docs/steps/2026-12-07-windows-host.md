@@ -251,3 +251,23 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   off (`remote_access = false`): the remote door listens only while it is on or a pairing
   window is open. Still missing on Windows: the default route (no /proc/net/route), so the
   router's public address for the internet switch.
+
+### 2026-12-09 — Sill as an app
+- The user asked for an app instead of a terminal, opened at login. `Sill.exe` is a second
+  binary of the crate (`app_main.rs`, building `main.rs` in): the Windows subsystem, so no
+  console; the log goes to `%LOCALAPPDATA%\Sill\Sill.log`; an error that would end the program
+  says so in a message box. `sill-windows.exe` stays the terminal's.
+- Both carry Sill's icon and name (`build.rs`: `Sill.ico`, written from the app icon by look.rs's
+  ignored `write_sill_ico`, and version info, through rc.exe; skipped off Windows, so the Linux
+  check is unchanged). Task Manager and Explorer say "Sill".
+- One host per session (a `Local\Sill.Host` mutex): Sill from the Start menu while the one
+  started at login runs says it already runs, instead of a second tray icon and a second
+  Bonjour name. Launch at Login registers `Sill.exe` when it is beside the program.
+- `RustHost/packaging/windows-install.ps1` builds, installs to `%LOCALAPPDATA%\Programs\Sill`,
+  adds the Start menu shortcut, turns on Launch at Login and opens it; `-Uninstall`. A stopgap
+  for W6's installer.
+- Tried here: installed, running from the Start menu's copy, the Run key pointing at it, the
+  log written, a second host refused, the version info read back. Windows Firewall asked again
+  for the new program (the user allowed Private); a prompt left unanswered records Block on
+  every profile, which the setup says how to undo.
+

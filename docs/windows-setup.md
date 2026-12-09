@@ -97,6 +97,29 @@ sill-windows check-sound                      # with --features sound
 deprecated; the checks lint with the same Rust as Linux: `rustup toolchain install 1.91 -c
 clippy -c rustfmt`, then `cargo +1.91 clippy …` and `cargo +1.91 fmt`.
 
+## 3a. Sill as an app
+
+To have Sill like any other app, in the Start menu and started at login, with no terminal:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File RustHost\packaging\windows-install.ps1
+```
+
+It builds (release, with Send Audio; `-NoSound` without, `-NoBuild` uses what is built), copies
+`Sill.exe` (the app) and `sill-windows.exe` (the commands above) to
+`%LOCALAPPDATA%\Programs\Sill`, adds Sill to the Start menu, turns on Launch at Login and opens
+Sill. Run it again after pulling to update; `-Uninstall` takes it out (pairings stay in
+`%APPDATA%\Sill`). No administrator rights.
+
+- `Sill.exe` is a new program to Windows Defender Firewall, which asks again: allow it on
+  **private** networks. A prompt left unanswered is taken as Block, on every profile; then, in
+  PowerShell as administrator:
+  `Get-NetFirewallApplicationFilter | Where-Object Program -like '*\Programs\Sill\Sill.exe' | Get-NetFirewallRule | Remove-NetFirewallRule`
+  and `New-NetFirewallRule -DisplayName Sill -Direction Inbound -Action Allow -Profile Private -Program "$env:LOCALAPPDATA\Programs\Sill\Sill.exe"`.
+- The app's log is `%LOCALAPPDATA%\Sill\Sill.log` (the run before, `Sill.previous.log`).
+- One host runs at a time: opening Sill again, or `sill-windows run`, while it runs says so
+  and stops. Quit Sill from its menu before running one from a terminal.
+
 ## 4. Checklist for each phase
 
 | Phase | What to try | Works when |

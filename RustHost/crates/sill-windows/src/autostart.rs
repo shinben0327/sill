@@ -19,10 +19,13 @@ pub fn enabled() -> bool {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, VALUE, RRF_RT_REG_SZ, None, None, None) }.is_ok()
 }
 
-/// Starts this executable at login (with `run`), or no longer.
+/// Starts the host at login, or no longer: `Sill.exe` (the app, with no terminal) when it is
+/// beside this program, else this program, with `run`.
 pub fn set_enabled(on: bool) -> Result<()> {
     if on {
-        let exe = std::env::current_exe().context("finding this program")?;
+        let this = std::env::current_exe().context("finding this program")?;
+        let app = this.with_file_name("Sill.exe");
+        let exe = if app.is_file() { app } else { this };
         let command = format!("\"{}\" run", exe.display());
         let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
         let bytes = u32::try_from(wide.len() * 2)?;

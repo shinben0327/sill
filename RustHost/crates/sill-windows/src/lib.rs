@@ -11,6 +11,7 @@
 //! | `input` | InputInjector | `SendInput` |
 //! | `dpapi` | KeychainIdentityStore | the store's secrets sealed with DPAPI |
 //! | `discovery` | NWListener.Service | Bonjour through `DnsServiceRegister` |
+//! | `app` | Sill.app | `Sill.exe`: one host at a time, its messages and log file |
 //! | `autostart` | LoginItem | Launch at Login: the `Run` key |
 //! | `desktop` | WindowCatalog, WindowSizer | the windows: listed, acted on, thumbnails |
 //! | `apps` | InstalledApps | the Start menu's apps and icons; opening one |
@@ -28,6 +29,8 @@ pub mod lock;
 pub mod look;
 pub mod monitors;
 
+#[cfg(windows)]
+pub mod app;
 #[cfg(windows)]
 pub mod apps;
 #[cfg(windows)]

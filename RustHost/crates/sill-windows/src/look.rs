@@ -47,6 +47,58 @@ pub fn app_icon_pixels(rgba: &[u8], side: u32) -> Vec<u8> {
         .collect()
 }
 
+/// The sizes in `Sill.ico`, the icon `Sill.exe` carries (Explorer, the Start menu, the taskbar
+/// and Alt+Tab, at 100 % to 400 %).
+pub const ICO_SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
+
+/// An `.ico` file of `images` (each its side and straight-alpha BGRA, rows top first, as
+/// [`app_icon_pixels`] makes), each as an uncompressed 32-bit bitmap.
+pub fn ico(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let u16le = |v: usize| u16::try_from(v).unwrap_or(u16::MAX).to_le_bytes();
+    let u32le = |v: usize| u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes();
+    // A bitmap's header, its pixels bottom row first, then its AND mask (1 bit a pixel, rows
+    // padded to 32 bits), all clear: the alpha says what shows.
+    let bitmaps: Vec<Vec<u8>> = images
+        .iter()
+        .map(|(side, bgra)| {
+            let side = *side as usize;
+            let mask = side.div_ceil(32) * 4 * side;
+            let mut b = Vec::with_capacity(40 + bgra.len() + mask);
+            b.extend(u32le(40));
+            b.extend(u32le(side));
+            b.extend(u32le(side * 2)); // the pixels' and the mask's heights together
+            b.extend(u16le(1));
+            b.extend(u16le(32));
+            b.extend(u32le(0)); // BI_RGB
+            b.extend(u32le(bgra.len() + mask));
+            b.extend([0; 16]);
+            for row in bgra.chunks_exact(side * 4).rev() {
+                b.extend_from_slice(row);
+            }
+            b.resize(b.len() + mask, 0);
+            b
+        })
+        .collect();
+    let mut out = Vec::new();
+    out.extend(u16le(0));
+    out.extend(u16le(1)); // an icon
+    out.extend(u16le(images.len()));
+    let mut offset = 6 + 16 * images.len();
+    for ((side, _), bitmap) in images.iter().zip(&bitmaps) {
+        let byte = u8::try_from(*side).unwrap_or(0); // 256 is written 0
+        out.extend([byte, byte, 0, 0]);
+        out.extend(u16le(1));
+        out.extend(u16le(32));
+        out.extend(u32le(bitmap.len()));
+        out.extend(u32le(offset));
+        offset += bitmap.len();
+    }
+    for bitmap in bitmaps {
+        out.extend(bitmap);
+    }
+    out
+}
+
 /// Which of [`GLYPHS`] shows `status`.
 pub fn glyph(status: &Status) -> usize {
     match (status.connected.is_empty(), status.streaming.is_some()) {
@@ -134,5 +186,36 @@ mod tests {
         assert_eq!(at(16, 16)[3], 255);
         // Premultiplied half-transparent red becomes straight red, in BGRA.
         assert_eq!(app_icon_pixels(&[128, 0, 0, 128], 1)[..3], [0, 0, 255]);
+    }
+
+    #[test]
+    fn an_ico_holds_each_bitmap_bottom_row_first() {
+        // 2×2: a top row of blue, a bottom row of red; and a 256 entry.
+        let small = [[255, 0, 0, 255], [255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]].concat();
+        let file = ico(&[(2, small), (256, vec![7; 256 * 256 * 4])]);
+        let u32_at = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!(file[..6], [0, 0, 1, 0, 2, 0]);
+        assert_eq!(file[6..8], [2, 2], "the first entry's size");
+        assert_eq!(file[22..24], [0, 0], "256 is written 0");
+        let (size, at) = (u32_at(6 + 8), u32_at(6 + 12));
+        assert_eq!(at, 6 + 32);
+        assert_eq!(size, 40 + 16 + 8, "header, pixels, a mask of two 4-byte rows");
+        assert_eq!((u32_at(at + 4), u32_at(at + 8)), (2, 4), "the height counts the mask");
+        assert_eq!(file[at + 40..at + 44], [0, 0, 255, 255], "the bottom row (red) first");
+        assert_eq!(file[at + 48..at + 52], [255, 0, 0, 255]);
+        assert_eq!(u32_at(6 + 16 + 12), at + size, "the next bitmap follows");
+        assert_eq!(file.len(), at + size + u32_at(6 + 16 + 8));
+    }
+
+    /// Writes `Sill.ico` (what `build.rs` puts in `Sill.exe`) from [`APP_ICON`]; run after the
+    /// icon changes: `cargo test -p sill-windows --lib -- --ignored write_sill_ico`.
+    #[test]
+    #[ignore = "writes Sill.ico; run by hand when the app icon changes"]
+    fn write_sill_ico() {
+        let images: Vec<(u32, Vec<u8>)> = ICO_SIZES
+            .iter()
+            .map(|&side| (side, app_icon_pixels(&sill_core::ui::render_svg(APP_ICON, side, side).unwrap(), side)))
+            .collect();
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/Sill.ico"), ico(&images)).unwrap();
     }
 }

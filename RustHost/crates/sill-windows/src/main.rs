@@ -11,6 +11,9 @@
 //! sill-windows check-video        capture and encode for a few seconds, and report
 //! sill-windows check-sound        capture and encode the computer's sound, and report
 //! ```
+//!
+//! `Sill.exe` (`app_main.rs`) is the same program as an app: no terminal, the log in
+//! `%LOCALAPPDATA%\Sill\Sill.log`, `run` unless told otherwise.
 
 #[cfg(not(windows))]
 fn main() {
@@ -24,7 +27,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(windows)]
-mod windows_main {
+pub(crate) mod windows_main {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -133,13 +136,60 @@ mod windows_main {
         no_tray: bool,
     }
 
+    /// `sill-windows` in a terminal.
     pub fn main() -> Result<()> {
-        sill_windows::desktop::be_dpi_aware();
         let cli = Cli::parse();
         tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
             .with_target(false)
             .init();
+        start(cli)
+    }
+
+    /// `Sill.exe`, the app (`app_main.rs`): no terminal, so the log goes to a file and what
+    /// would end the program with an error says so in a message.
+    #[allow(dead_code)] // in `sill-windows`, which is the terminal's
+    pub fn app() {
+        let said = |text: &str, error| sill_windows::app::say(text, error);
+        let cli = match Cli::try_parse() {
+            Ok(cli) => cli,
+            Err(e) => return said(&e.to_string(), true),
+        };
+        match sill_windows::app::log_file() {
+            Ok(file) => tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+                )
+                .with_target(false)
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(file))
+                .init(),
+            Err(e) => eprintln!("no log file: {e:#}"),
+        }
+        if let Err(e) = start(cli) {
+            tracing::error!("{e:#}");
+            if e.is::<AlreadyRunning>() {
+                said(sill_windows::app::ALREADY_RUNNING, false);
+            } else {
+                said(&format!("Sill stopped: {e:#}"), true);
+            }
+        }
+    }
+
+    /// Another host runs in this session ([`sill_windows::app::OneHost`]).
+    #[derive(Debug)]
+    struct AlreadyRunning;
+
+    impl std::fmt::Display for AlreadyRunning {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(sill_windows::app::ALREADY_RUNNING)
+        }
+    }
+
+    impl std::error::Error for AlreadyRunning {}
+
+    fn start(cli: Cli) -> Result<()> {
+        sill_windows::desktop::be_dpi_aware();
         let dir = match cli.state {
             Some(dir) => dir,
             None => sill_windows::default_dir()?,
@@ -420,6 +470,9 @@ mod windows_main {
     }
 
     async fn run(store: Store, args: RunArgs) -> Result<()> {
+        let Some(_one) = sill_windows::app::OneHost::claim()? else {
+            return Err(AlreadyRunning.into());
+        };
         let host = Host::load(store)?;
         let config = host.config();
         tracing::info!(
