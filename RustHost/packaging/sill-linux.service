@@ -5,7 +5,7 @@
 
 [Unit]
 Description=Sill Linux host (serves the Sill iPhone and iPad app)
-Documentation=https://github.com/shinben0327/sill/tree/linux-host/RustHost
+Documentation=https://github.com/shinben0327/sill/tree/main/RustHost
 PartOf=graphical-session.target
 After=graphical-session.target pipewire.service
 

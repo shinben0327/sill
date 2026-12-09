@@ -60,10 +60,13 @@ if (-not $NoBuild) {
     }
     $features = if ($NoSound) { @() } else { @('--features', 'sound') }
     Push-Location $root
+    # cargo reports progress on stderr, which Windows PowerShell would take as an error.
+    $ErrorActionPreference = 'Continue'
     try {
         & cargo build --release -p sill-windows @features
         if ($LASTEXITCODE -ne 0) { throw "the build failed (cargo exited $LASTEXITCODE)" }
     } finally {
+        $ErrorActionPreference = 'Stop'
         Pop-Location
     }
 }

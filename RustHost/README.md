@@ -8,6 +8,9 @@ code, then stream the desktop or single windows and use them from the device.
 > the makers of Sill. Report its problems here, not to Sill's support. The iOS app is used as
 > released, unmodified.
 
+> **The Windows host** (`crates/sill-windows`) shares this directory's core: building, installing
+> and checking it are in [docs/windows-setup.md](../docs/windows-setup.md).
+
 > Status: early development, used daily on one machine. Pairing, streaming the monitor or a
 > single window (sized to the device and put back afterwards), input (pointer, scrolling, keys,
 > typed text, held keys repeating), the pointer drawn on the device with its shape, trackpad

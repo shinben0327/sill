@@ -47,7 +47,6 @@ Without GStreamer the host still builds and runs with no picture:
 ```powershell
 git clone https://github.com/shinben0327/sill.git
 cd sill
-git checkout windows-host
 cd RustHost
 cargo build --release -p sill-windows
 ```
@@ -130,9 +129,9 @@ Sill. Run it again after pulling to update; `-Uninstall` takes it out (pairings 
 | W4 | Tray menu, clipboard both ways, Send Audio, lock the PC, Launch at Login | each as on the Mac and Linux hosts |
 | W5 | The Virtual Desktop (needs the Virtual Display Driver; not built yet) | a monitor appears at the device's size, goes when stopped |
 
-All of W1–W4 is in the build and can be tried at once; none of it has run on Windows before,
-so expect fixes. For each that fails, the terminal's lines around it (with
-`$env:RUST_LOG="debug"`) are what Claude needs.
+W1–W4 work on the PC this was developed on (docs/steps/2026-12-07-windows-host.md); W5 is
+next. For anything that fails, the log's lines around it (with `$env:RUST_LOG="debug"`) say
+what happened.
 
 ## 5. Working with Claude on Windows
 
