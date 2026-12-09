@@ -85,8 +85,14 @@ INSIDE
 
 tty=()
 [[ -t 0 && -t 1 ]] && tty=(-it)
+# The image's users, and you among them: D-Bus will not start for a user ID it cannot look up,
+# and the image knows only 1000 (its `ubuntu`).
+passwd="$cache/passwd"
+docker run --rm "$image" cat /etc/passwd >"$passwd"
+grep -q "^[^:]*:[^:]*:$(id -u):" "$passwd" || echo "sill:x:$(id -u):$(id -g)::/tmp:/bin/bash" >>"$passwd"
 exec docker run --rm "${tty[@]}" \
   --user "$(id -u):$(id -g)" --cap-add SYS_NICE \
+  -v "$passwd:/etc/passwd:ro" \
   -v "$root:/src" -w /src \
   -v "$cache:/cargo" -e CARGO_HOME=/cargo \
   -e CARGO_TARGET_DIR="/src/target/container-$release" \
