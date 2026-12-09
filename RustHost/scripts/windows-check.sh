@@ -69,8 +69,8 @@ tty=()
 [[ -t 0 && -t 1 ]] && tty=(-it)
 exec docker run --rm "${tty[@]}" \
   --user "$(id -u):$(id -g)" \
-  -v "$root:/src" -w /src \
+  -v "$(dirname "$root"):/src" -w /src/RustHost \
   -v "$cache:/cargo" -e CARGO_HOME=/cargo \
-  -e CARGO_TARGET_DIR=/src/target/windows-check \
+  -e CARGO_TARGET_DIR=/src/RustHost/target/windows-check \
   "${gst[@]}" \
   "$image" bash -c "$inside" bash "$@"

@@ -271,3 +271,17 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   for the new program (the user allowed Private); a prompt left unanswered records Block on
   every profile, which the setup says how to undo.
 
+
+### 2026-12-09 — the checks before main
+- Run here through WSL's Docker, on a clean clone: fmt, clippy (with and without sound) and
+  docs on Ubuntu 26.04; `container-test.sh 24.04` (build, tests, the desktop tests in GNOME
+  46) and `windows-check.sh` pass. On Windows: fmt, clippy, tests and docs pass.
+- Two script fixes on the way: `container-test.sh` failed for any user ID but 1000 (D-Bus could
+  not look the user up), and both container scripts mounted `RustHost` alone while sill-windows
+  takes the app icon from `design/`.
+- `container-test.sh 26.04` (GNOME Shell 50.1, the image's current packages) fails four desktop
+  tests: an absolute pointer move lands on one axis only (`gnome_pointer`, and
+  `the_gnome_desktop_takes_input`), and windows come out at 960×600 where 1280×800 is expected
+  (the virtual monitor at another scale). Nothing the Windows work changed reaches them; the
+  Linux host was developed against the machine's own GNOME 50 with `headless-test.sh`. To be
+  run there before anything else: whether the machine's GNOME passes, or a newer 50.x changed.

@@ -93,8 +93,8 @@ grep -q "^[^:]*:[^:]*:$(id -u):" "$passwd" || echo "sill:x:$(id -u):$(id -g)::/t
 exec docker run --rm "${tty[@]}" \
   --user "$(id -u):$(id -g)" --cap-add SYS_NICE \
   -v "$passwd:/etc/passwd:ro" \
-  -v "$root:/src" -w /src \
+  -v "$(dirname "$root"):/src" -w /src/RustHost \
   -v "$cache:/cargo" -e CARGO_HOME=/cargo \
-  -e CARGO_TARGET_DIR="/src/target/container-$release" \
+  -e CARGO_TARGET_DIR="/src/RustHost/target/container-$release" \
   -e RUST_BACKTRACE=1 \
   "$image" bash -c "$inside" bash "$@"
