@@ -437,6 +437,15 @@ mod tests {
     }
 
     #[test]
+    fn gnome_knows_the_glyphs_for_svg() {
+        // GNOME Shell (through gdk-pixbuf and shared-mime-info) takes a file for SVG only with
+        // `<svg` in its first 256 bytes; a glyph that it does not shows as an empty top-bar button.
+        for (path, text) in EXTENSION_FILES.iter().filter(|(path, _)| path.starts_with("icons/")) {
+            assert!(text.find("<svg").is_some_and(|at| at < 256), "{path} starts with something else");
+        }
+    }
+
+    #[test]
     fn every_file_of_the_extension_is_installed() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../gnome-extension").join(EXTENSION_UUID);
         let mut on_disk = Vec::new();

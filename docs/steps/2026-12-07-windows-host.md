@@ -304,3 +304,18 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   says so). The machine's own GNOME 50 passes `headless-test.sh` in full, so the 26.04
   container's four failures (above) are the container's.
 
+
+### 2026-12-10 — the top-bar glyph drew nothing
+- After the reinstall the user saw an empty top-bar button. The three glyphs
+  (`gnome-extension/…/icons/*-symbolic.svg`, unchanged since 2026-12-07) began with a long
+  licence comment, which put `<svg` at byte 329. GNOME Shell loads them through gdk-pixbuf, which
+  knows an SVG only by `<svg` in the first 256 bytes, so St could not load them ("Could not load
+  a pixbuf from icon theme") and the button showed nothing. The running shell had kept the old
+  extension's icon until the files were rewritten.
+- Reproduced in the private headless shell with a probe added to a scratch copy of the
+  extension: the icon's content stayed null with the warning; with the comment moved inside
+  `<svg>` it loads (an `St.ImageContent`) and the warning is gone. `gnome_knows_the_glyphs_for_svg`
+  keeps every glyph's `<svg` in its first 256 bytes. Windows draws them with resvg, which never
+  minded.
+- Checks: fmt, clippy (with and without sound), tests, docs, `headless-test.sh`,
+  `container-test.sh 24.04` and `windows-check.sh` pass.
