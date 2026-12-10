@@ -97,7 +97,7 @@ sill-linux install      # the GNOME Shell extension, a systemd user service, the
 - Sill's icon is in the top bar. Launch at Login is in its menu.
 - If GNOME has user extensions switched off, turn them on in the Extensions app. Without the
   extension you get the desktop and apps, but no window list, gestures or menu.
-- **Update:** `git pull`, then the `cargo install` line again.
+- **Update:** `git pull`, then the `cargo install` line and `sill-linux install` again.
 - **Uninstall:** `sill-linux uninstall`. Your pairings stay in `~/.config/sill-linux`.
 - **Log:** `journalctl --user -u sill-linux -f`.
 

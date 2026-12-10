@@ -2,6 +2,9 @@
 //! state, drawn in the taskbar's colour, and the tooltip. Pure: the tray itself is `tray`.
 
 use sill_core::menu::{status_line, Status};
+/// Sill's app icon, for the pairing window's title bar and taskbar button, and `Sill.ico`.
+pub use sill_core::ui::APP_ICON;
+use sill_core::ui::APP_ICON_CORNER;
 
 /// The glyph in each state: idle, a device connected, streaming (the GNOME extension's icons,
 /// drawn from Sill.app's menu bar glyph).
@@ -10,14 +13,6 @@ pub const GLYPHS: [&str; 3] = [
     include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/icons/sill-connected-symbolic.svg"),
     include_str!("../../../gnome-extension/sill-linux@shinben0327.github.io/icons/sill-streaming-symbolic.svg"),
 ];
-
-/// Sill's app icon (the iPhone app's and the site's), for the pairing window's title bar and
-/// taskbar button.
-pub const APP_ICON: &str = include_str!("../../../../design/AppIcon.svg");
-
-/// The app icon's corner radius over its side: the rounded square the Mac and iPhone mask it
-/// with (the picture itself is square to its edges).
-const APP_ICON_CORNER: f64 = 0.2237;
 
 /// [`APP_ICON`] drawn by [`sill_core::ui::render_svg`] (premultiplied RGBA, `side`×`side`) as
 /// an icon's BGRA: straight alpha, its corners rounded (smoothly, a pixel's coverage at a time).

@@ -46,10 +46,14 @@ impl Notifier {
         let Ok(proxy) = NotificationsProxy::new(connection).await else {
             return;
         };
-        if let Ok(id) = proxy
-            .notify("Sill", self.last, "video-display", summary, body, &[], std::collections::HashMap::new(), 0)
-            .await
-        {
+        // Sill's icon once `sill-linux install` has put it in the icon theme; the desktop entry's
+        // name, for GNOME to show the notification as the app's.
+        let icon = if crate::service::icon_installed() { crate::service::ICON } else { "video-display" };
+        let hints = std::collections::HashMap::from([(
+            "desktop-entry",
+            zbus::zvariant::Value::from(crate::service::DESKTOP_ENTRY.trim_end_matches(".desktop")),
+        )]);
+        if let Ok(id) = proxy.notify("Sill", self.last, icon, summary, body, &[], hints, 0).await {
             self.last = id;
         }
     }

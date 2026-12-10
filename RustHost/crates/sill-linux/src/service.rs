@@ -8,9 +8,10 @@
 //! | `$XDG_CONFIG_HOME/systemd/user/sill-linux.service` | runs `<this binary> run`, restarted on failure |
 //! | `…/graphical-session.target.wants/sill-linux.service` | the link `systemctl --user enable` makes: Launch at Login |
 //! | `$XDG_DATA_HOME/applications/sill-linux.desktop` | the app grid's entry: `<this binary> open` |
+//! | `$XDG_DATA_HOME/icons/hicolor/scalable/apps/sill-linux.svg` | Sill's app icon, for the entry and notifications |
 //!
-//! Both files name this binary by its absolute path, so `sill-linux install` again after moving
-//! it.
+//! The unit and the entry name this binary by its absolute path, so `sill-linux install` again
+//! after moving it.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,8 @@ use anyhow::{anyhow, Context as _, Result};
 pub const UNIT: &str = "sill-linux.service";
 /// The desktop entry's file name.
 pub const DESKTOP_ENTRY: &str = "sill-linux.desktop";
+/// The app icon's name in the icon theme (the desktop entry's `Icon=`, notifications' icon).
+pub const ICON: &str = "sill-linux";
 /// The target the unit is part of, and wanted by when enabled.
 const TARGET: &str = "graphical-session.target";
 
@@ -38,6 +41,17 @@ pub fn unit_path() -> Result<PathBuf> {
 /// Where the desktop entry goes.
 pub fn desktop_entry_path() -> Result<PathBuf> {
     Ok(xdg("XDG_DATA_HOME", ".local/share")?.join("applications").join(DESKTOP_ENTRY))
+}
+
+/// Where the app icon goes: the user's own part of the `hicolor` theme, which every icon theme
+/// falls back to.
+pub fn icon_path() -> Result<PathBuf> {
+    Ok(xdg("XDG_DATA_HOME", ".local/share")?.join("icons/hicolor/scalable/apps").join(format!("{ICON}.svg")))
+}
+
+/// Whether the app icon is installed (otherwise notifications use a stock icon).
+pub fn icon_installed() -> bool {
+    icon_path().is_ok_and(|p| p.exists())
 }
 
 /// The unit for the binary at `exe`.
@@ -68,15 +82,16 @@ pub fn desktop_entry_text(exe: &Path) -> String {
          Name=Sill Linux host\n\
          Comment=Use this computer from the Sill app on an iPhone or iPad\n\
          Exec=\"{}\" open\n\
-         Icon=phone-symbolic\n\
+         Icon={ICON}\n\
          Categories=Network;RemoteAccess;\n\
          Keywords=sill;iphone;ipad;remote;screen;\n\
-         StartupNotify=false\n",
+         StartupNotify=false\n\
+         X-GNOME-UsesNotifications=true\n",
         exe.display()
     )
 }
 
-/// Writes the unit and the desktop entry for this binary, and has systemd read the unit.
+/// Writes the unit, the desktop entry and the app icon for this binary, and has systemd read the unit.
 ///
 /// # Errors
 ///
@@ -84,18 +99,19 @@ pub fn desktop_entry_text(exe: &Path) -> String {
 pub async fn install() -> Result<()> {
     let exe = std::env::current_exe().context("finding this binary")?;
     write(&unit_path()?, &unit_text(&exe))?;
+    write(&icon_path()?, &sill_core::ui::rounded_app_icon())?;
     write(&desktop_entry_path()?, &desktop_entry_text(&exe))?;
     systemctl(&["daemon-reload"]).await
 }
 
-/// Stops and disables the unit and removes both files.
+/// Stops and disables the unit and removes its files.
 ///
 /// # Errors
 ///
 /// A file could not be removed.
 pub async fn uninstall() -> Result<()> {
     let _ = systemctl(&["disable", "--now", UNIT]).await;
-    for path in [unit_path()?, desktop_entry_path()?] {
+    for path in [unit_path()?, desktop_entry_path()?, icon_path()?] {
         match std::fs::remove_file(&path) {
             Ok(()) => println!("removed {}", path.display()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -176,6 +192,8 @@ mod tests {
         assert!(
             entry.starts_with("[Desktop Entry]\n")
                 && entry.contains("Exec=\"/home/someone/.cargo/bin/sill-linux\" open")
+                && entry.contains("\nIcon=sill-linux\n"),
+            "{entry}"
         );
     }
 }

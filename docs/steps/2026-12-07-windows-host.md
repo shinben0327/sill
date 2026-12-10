@@ -285,3 +285,22 @@ The Linux host's log: docs/steps/2026-12-06-linux-host.md.
   (the virtual monitor at another scale). Nothing the Windows work changed reaches them; the
   Linux host was developed against the machine's own GNOME 50 with `headless-test.sh`. To be
   run there before anything else: whether the machine's GNOME passes, or a newer 50.x changed.
+
+### 2026-12-10 — Sill's icon on Linux
+- The app grid showed "Sill Linux host" with the stock `phone-symbolic`, and notifications the
+  stock `video-display`. `sill-linux install` now also writes Sill's app icon to
+  `$XDG_DATA_HOME/icons/hicolor/scalable/apps/sill-linux.svg` (the user's part of the theme
+  every icon theme falls back to; looked up through Yaru here), and the desktop entry says
+  `Icon=sill-linux`; `uninstall` removes it.
+- The icon is `design/AppIcon.svg`, as Windows' `Sill.ico` is: the app icon and its corner
+  radius moved from sill-windows' `look` to `sill_core::ui` (`APP_ICON`, `APP_ICON_CORNER`),
+  and `rounded_app_icon()` masks it to the rounded square with the Mac icon grid's margin (824
+  of 1024), so it sits as large as the apps beside it. GNOME draws it with librsvg; checked
+  rendered at 256 px, and by resvg in the test.
+- Notifications carry the icon once installed (the stock one before), and the `desktop-entry`
+  hint, so GNOME shows them as Sill's; the entry says `X-GNOME-UsesNotifications=true`, which
+  lists Sill in Settings → Notifications.
+- An installed host takes the icon at `sill-linux install` again (the README's update step now
+  says so). The machine's own GNOME 50 passes `headless-test.sh` in full, so the 26.04
+  container's four failures (above) are the container's.
+

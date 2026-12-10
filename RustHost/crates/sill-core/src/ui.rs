@@ -26,6 +26,35 @@ pub fn qr_svg(text: &str) -> Option<String> {
     Some(code.render::<qrcode::render::svg::Color<'_>>().min_dimensions(256, 256).quiet_zone(true).build())
 }
 
+/// Sill's app icon (the iPhone app's and the site's): a square picture, 1024 units a side, drawn
+/// to its edges. Hosts show it as Sill's own icon (Windows' `Sill.exe`, the Linux app grid).
+pub const APP_ICON: &str = include_str!("../../../../design/AppIcon.svg");
+
+/// The app icon's corner radius over its side: the rounded square the Mac and iPhone mask it
+/// with.
+pub const APP_ICON_CORNER: f64 = 0.2237;
+
+/// [`APP_ICON`] as an app's icon where the desktop shows it as drawn (GNOME's app grid and
+/// notifications): masked to its rounded square, with the margin the Mac's icon grid gives it (824
+/// of 1024 units), so it sits as large as the apps beside it. An SVG document.
+pub fn rounded_app_icon() -> String {
+    const SIDE: f64 = 1024.0;
+    const SHAPE: f64 = 824.0;
+    let body = APP_ICON.find("<defs>").and_then(|start| Some(start..APP_ICON.rfind("</svg>")?));
+    let Some(body) = body else {
+        return APP_ICON.to_owned();
+    };
+    format!(
+        "{}<clipPath id=\"sill-rounded\"><rect width=\"{SIDE}\" height=\"{SIDE}\" rx=\"{:.1}\"/></clipPath>\
+         <g transform=\"translate({margin} {margin}) scale({scale})\"><g clip-path=\"url(#sill-rounded)\">{}</g></g></svg>\n",
+        &APP_ICON[..body.start],
+        SIDE * APP_ICON_CORNER,
+        &APP_ICON[body],
+        margin = (SIDE - SHAPE) / 2.0,
+        scale = SHAPE / SIDE,
+    )
+}
+
 /// An SVG document drawn `width`×`height` pixels, stretched to fill them: rows top first, RGBA
 /// with premultiplied alpha (for a platform that draws pictures itself, as Windows' tray icon and
 /// pairing window do).
@@ -95,5 +124,21 @@ mod tests {
         assert_eq!(&pixels[..4], [255, 255, 255, 255], "the quiet zone is white");
         assert!(pixels.chunks(4).any(|p| p[..3] == [0, 0, 0]), "and the code dark");
         assert!(render_svg("not svg", 8, 8).is_none());
+    }
+
+    #[test]
+    fn the_app_icon_is_masked_to_its_rounded_square() {
+        assert!(APP_ICON.contains("viewBox=\"0 0 1024 1024\""), "rounded_app_icon's side");
+        let alpha = |svg: &str, x: usize, y: usize| render_svg(svg, 64, 64).unwrap()[(y * 64 + x) * 4 + 3];
+        assert_eq!(alpha(APP_ICON, 0, 0), 255, "the picture is square to its edges");
+        let rounded = rounded_app_icon();
+        assert!(rounded.contains("clip-path=\"url(#sill-rounded)\""), "{rounded}");
+        assert_eq!(alpha(&rounded, 0, 0), 0, "its corners are clear");
+        assert_eq!(alpha(&rounded, 63, 63), 0);
+        assert_eq!(alpha(&rounded, 32, 0), 0, "a margin around it");
+        assert_eq!(alpha(&rounded, 3, 32), 0);
+        assert_eq!(alpha(&rounded, 32, 8), 255, "inside it");
+        assert_eq!(alpha(&rounded, 8, 32), 255);
+        assert_eq!(alpha(&rounded, 32, 32), 255);
     }
 }
